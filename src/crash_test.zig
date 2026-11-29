@@ -121,18 +121,18 @@ pub const Operation = struct {
 
     /// A program restarting: a writer opens the index, which removes what
     /// the crash left.
-    pub fn recover(s: *Operation, io: Io) !void {
+    pub fn recover(s: *Operation, io: Io, gpa: std.mem.Allocator) !void {
         _ = s;
-        const h = try Seam.create(testing.allocator, io, .{ .trace = .off });
+        const h = try Seam.create(gpa, io, .{ .trace = .off });
         defer h.destroy();
         const dir = (try openDir(h.io())) orelse return;
         defer dir.close(h.io());
-        var w: Writer = try .open(testing.allocator, h.io(), dir, &schema, .{});
+        var w: Writer = try .open(gpa, h.io(), dir, &schema, .{});
         w.deinit(h.io());
     }
 
-    pub fn check(s: *Operation, io: Io) !void {
-        const h = try Seam.create(testing.allocator, io, .{ .trace = .off });
+    pub fn check(s: *Operation, io: Io, gpa: std.mem.Allocator) !void {
+        const h = try Seam.create(gpa, io, .{ .trace = .off });
         defer h.destroy();
         const hooked = h.io();
         const dir = (try openDir(hooked)) orelse {
@@ -145,7 +145,7 @@ pub const Operation = struct {
             if (std.mem.startsWith(u8, entry.name, Writer.temp_prefix)) return error.TempLeft;
         }
         // A snapshot of the newest commit, as a reader opens it.
-        var r = Reader.open(testing.allocator, hooked, dir, &schema, .{}) catch |err| switch (err) {
+        var r = Reader.open(gpa, hooked, dir, &schema, .{}) catch |err| switch (err) {
             error.NotFound => {
                 if (s.acknowledged > 0) return error.NotACommit;
                 return;
@@ -164,8 +164,8 @@ pub const Operation = struct {
             }
         }
         var held: std.ArrayList(Doc) = .empty;
-        defer held.deinit(testing.allocator);
-        try snapshots.holds(&r, hooked, testing.allocator, &held);
+        defer held.deinit(gpa);
+        try snapshots.holds(&r, hooked, gpa, &held);
         // The last commit that returned, or the one under way.
         const last: usize = @min(s.acknowledged + 1, commits.len - 1);
         const held_by = if (s.merge) &merged else &commits;
