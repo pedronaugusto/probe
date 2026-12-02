@@ -6,9 +6,16 @@ visible; and merges that run when the program asks for them. xenoglyph splits te
 words, and every file is written and committed through airlock, so a crash leaves the
 last commit readable.
 
+## Install
+
+Requires Zig 0.17. Fetch with `zig fetch --save git+https://github.com/pedronaugusto/probe`,
+then obtain the `probe` module through `b.dependency` and add it to your executable's imports.
+probe depends on aegis, xenoglyph, warp, strand, airlock and spectra; the dependency brings
+them, and nothing is wired by hand.
+
 ## Status
 
-In development, and not yet released. [The design](docs/design.md) says how it is built. A
+Its first release is 0.1.0. [The design](docs/design.md) says how it is built. A
 document type declares how its fields are indexed, and `Index(Doc)` writes, commits, merges
 and searches it:
 
@@ -83,6 +90,13 @@ each document by the definition, and run queries over segments with damaged byte
 answering within the segment or refusing it as corrupt. In every order within two
 preemptions, a snapshot searched while the writer commits and merges answers as it did
 before the writer began.
+
+## Stability
+
+probe is 0.x and tracks Zig 0.17.x. A breaking change comes only in a minor release (0.1 to
+0.2), with a CHANGELOG entry saying what changed and what to write instead; a patch release
+never breaks. Each file of an index records its format, and a build refuses a format newer
+than it reads as `VersionTooNew`.
 
 ## Licence
 
