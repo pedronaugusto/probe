@@ -69,7 +69,7 @@ fn expectFinds(r: *Index.Reader, text: []const u8, want: []const u64) !void {
 }
 
 test "a text field's pattern folds as its terms do: either case, ß as ss, fullwidth as ASCII" {
-    var tmp = testing.tmpDir(.{});
+    var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const r = try opened(tmp.dir);
     defer r.deinit();
@@ -95,7 +95,7 @@ test "a text field's pattern folds as its terms do: either case, ß as ss, fullw
 }
 
 test "a keyword field's pattern reads its bytes as they are" {
-    var tmp = testing.tmpDir(.{});
+    var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const r = try opened(tmp.dir);
     defer r.deinit();
@@ -121,7 +121,7 @@ test "a pattern that does not read, or on a numeric field, is refused where it s
 }
 
 test "a pattern built in code finds what its text finds" {
-    var tmp = testing.tmpDir(.{});
+    var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const r = try opened(tmp.dir);
     defer r.deinit();

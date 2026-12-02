@@ -106,7 +106,9 @@ pub fn Index(comptime Doc: type) type {
         }
 
         /// Takes the directory's writer lock (`Locked` if another holds it)
-        /// and opens the newest commit.
+        /// and opens the newest commit. `dir` must be open for iteration
+        /// (`.iterate = true`): the writer lists it for the temporary files a
+        /// dead writer left, and for the files no kept commit names.
         pub fn openWriter(gpa: Allocator, io: Io, dir: Io.Dir, options: Options) OpenError!*Writer {
             const w = try gpa.create(Writer);
             errdefer gpa.destroy(w);

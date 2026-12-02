@@ -139,7 +139,8 @@ reopens_failed: u32 = 0,
 
 /// The writer of the index in `dir`, which the caller keeps open, for
 /// documents of `schema`: its lock taken, a dead writer's temporary files
-/// removed, and the newest manifest's segments opened.
+/// removed, and the newest manifest's segments opened. `dir` must be open
+/// for iteration (`.iterate = true`), since the writer lists it.
 pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, options: Options) OpenError!Writer {
     aegis.assert.invariant(options.keep_commits >= 1, "a writer keeps its last commit at least");
     var lock: File = .init(dir.createFile(io, lock_name, .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true }) catch |err| switch (err) {
