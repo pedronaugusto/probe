@@ -82,14 +82,14 @@ fn add(w: *Writer, io: Io, id: u64, serial: u32) !void {
 fn expectCommit(r: *const Reader, io: Io, scenario: Scenario) !void {
     const want = wanted(scenario, r.generation) orelse return error.NoSuchCommit;
     var held: std.ArrayList(Doc) = .empty;
-    defer held.deinit(testing.allocator);
-    try snapshots.holds(r, io, testing.allocator, &held);
+    defer held.deinit(gpa());
+    try snapshots.holds(r, io, gpa(), &held);
     if (want.len != held.items.len) return error.NotItsCommit;
     for (want, held.items) |a, b| if (!std.meta.eql(a, b)) return error.NotItsCommit;
 }
 
 fn open(io: Io, dir: Io.Dir, scenario: Scenario) !Reader {
-    var r = try Reader.open(testing.allocator, io, dir, &schema, .{});
+    var r = try Reader.open(gpa(), io, dir, &schema, .{});
     errdefer r.deinit();
     try expectCommit(&r, io, scenario);
     return r;
@@ -99,13 +99,13 @@ fn open(io: Io, dir: Io.Dir, scenario: Scenario) !Reader {
 var most_retried: std.atomic.Value(u8) = .init(0);
 
 fn run(io: Io, scenario: Scenario) !void {
-    const h = try seam.Seam.create(testing.allocator, io, .{ .trace = .off });
+    const h = try seam.Seam.create(gpa(), io, .{ .trace = .off });
     defer h.destroy();
     const hooked = h.io();
     _ = try airlock.makePath(hooked, Io.Dir.cwd(), "index", .{});
     const dir = try Io.Dir.cwd().openDir(hooked, "index", .{ .iterate = true });
     defer dir.close(hooked);
-    var w: Writer = try .open(testing.allocator, hooked, dir, &schema, options);
+    var w: Writer = try .open(gpa(), hooked, dir, &schema, options);
     defer w.deinit(hooked);
     for ([_]u64{ 1, 2 }, 0..) |id, serial| try add(&w, hooked, id, @intCast(serial));
     _ = try w.commit(hooked);
@@ -160,9 +160,9 @@ const searched_for: query.Tree.Node = .{ .@"or" = &.{
 const Answer = struct { hits: []exec.Hit, count: u64 };
 
 fn answer(io: Io, r: *const Reader) !Answer {
-    const hits = try exec.search(testing.allocator, io, r, &searched_for, .{});
-    errdefer testing.allocator.free(hits);
-    return .{ .hits = hits, .count = try exec.count(testing.allocator, io, r, &searched_for, .{}) };
+    const hits = try exec.search(gpa(), io, r, &searched_for, .{});
+    errdefer gpa().free(hits);
+    return .{ .hits = hits, .count = try exec.count(gpa(), io, r, &searched_for, .{}) };
 }
 
 /// `got` is `want`, every hit bit for bit.
@@ -181,7 +181,7 @@ var searches_outlived: std.atomic.Value(u32) = .init(0);
 fn searchBeside(io: Io, r: *const Reader, want: *const Answer) !void {
     defer search_done.store(true, .release);
     const got = try answer(io, r);
-    defer testing.allocator.free(got.hits);
+    defer gpa().free(got.hits);
     try expectSame(want.*, got);
 }
 
@@ -189,20 +189,20 @@ fn searchBeside(io: Io, r: *const Reader, want: *const Answer) !void {
 /// the answer it gave before the writer began, and gives it still once the
 /// writer is done.
 fn runSearch(io: Io, scenario: Scenario) !void {
-    const h = try seam.Seam.create(testing.allocator, io, .{ .trace = .off });
+    const h = try seam.Seam.create(gpa(), io, .{ .trace = .off });
     defer h.destroy();
     const hooked = h.io();
     _ = try airlock.makePath(hooked, Io.Dir.cwd(), "index", .{});
     const dir = try Io.Dir.cwd().openDir(hooked, "index", .{ .iterate = true });
     defer dir.close(hooked);
-    var w: Writer = try .open(testing.allocator, hooked, dir, &schema, options);
+    var w: Writer = try .open(gpa(), hooked, dir, &schema, options);
     defer w.deinit(hooked);
     for ([_]u64{ 1, 2 }, 0..) |id, serial| try add(&w, hooked, id, @intCast(serial));
     _ = try w.commit(hooked);
     var before = try open(hooked, dir, scenario);
     defer before.deinit();
     const want = try answer(hooked, &before);
-    defer testing.allocator.free(want.hits);
+    defer gpa().free(want.hits);
     // Both documents, the one holding the phrase first.
     if (want.count != 2 or want.hits.len != 2 or want.hits[0].doc != 0) return error.NotTheAnswer;
     if (scenario == .merge) {
@@ -227,22 +227,33 @@ fn runSearch(io: Io, scenario: Scenario) !void {
         try search.await(hooked);
     }
     const after = try answer(hooked, &before);
-    defer testing.allocator.free(after.hits);
+    defer gpa().free(after.hits);
     try expectSame(want, after);
     // The newest commit answers for itself: document 1 is gone, and in the
     // commit scenario document 2 with it.
     var newest = try before.reopen(hooked);
     defer newest.deinit();
-    try testing.expectEqual(@as(u64, if (scenario == .merge) 1 else 0), try exec.count(testing.allocator, hooked, &newest, &searched_for, .{}));
+    try testing.expectEqual(@as(u64, if (scenario == .merge) 1 else 0), try exec.count(gpa(), hooked, &newest, &searched_for, .{}));
 }
 
 /// A proof: what the writer does, and whether a reader opens or a snapshot
 /// searches beside it.
 const Proof = struct { scenario: Scenario, search: bool };
 
+/// The allocator of the run under way, fresh for each run: it fails a run that leaks or frees
+/// twice, as std's testing allocator does, and records no stack trace at each allocation, which
+/// on macOS is a DWARF unwind, and was most of a run's time.
+var run_allocator: std.heap.SafeAllocator = undefined;
+
+fn gpa() std.mem.Allocator {
+    return run_allocator.allocator();
+}
+
 fn body(proof: Proof, c: *shakedown.Case) anyerror!void {
+    run_allocator = .init(std.heap.page_allocator, .{ .stack_trace_frames = 0 });
     const sim = try c.sim(.{ .fs = .{ .names = names }, .executor = .threads });
     const outcome = if (proof.search) sim.run(runSearch, .{ sim.io(), proof.scenario }) else sim.run(run, .{ sim.io(), proof.scenario });
+    if (run_allocator.deinit() != 0) return error.MemoryLeaked;
     switch (outcome) {
         .finished => {},
         .failed => |err| return err,
