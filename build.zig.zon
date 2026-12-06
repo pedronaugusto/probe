@@ -14,8 +14,8 @@
             .hash = "xenoglyph-0.6.2-YKXZlVYGVACQTYyvTA7CrKG4FjdnoF6-TVafb1ENuf7F",
         },
         .warp = .{
-            .url = "git+https://github.com/pedronaugusto/warp?ref=v0.5.1#f84a1b687d93fb6f45292427ad5fcbabbaa0784e",
-            .hash = "warp-0.5.1-JASxFcBdMQDX6fs8eydVVddfgsJRcWLjhSFtWy-nb4I1",
+            .url = "git+https://github.com/pedronaugusto/warp#721f1d2848e24a22ce34e8b79ee56c4a4d026db9",
+            .hash = "warp-0.5.1-JASxFYhvMQAtk548EFSoHDOSPlWJ6EtsQzHAdDtct3rt",
         },
         .strand = .{
             .url = "git+https://github.com/pedronaugusto/strand#4506032b5c09468bc1eb89214eece1a59beb57dc",
@@ -32,8 +32,8 @@
     },
     .dev_dependencies = .{
         .shakedown = .{
-            .url = "git+https://github.com/pedronaugusto/shakedown#f0a774c863ea766fc160e6084a9b580a8c0eb93b",
-            .hash = "shakedown-0.7.0-BR8U42nOHACeWEaVduefdoCZ7pmy2kI55wo4oZwMGg5Q",
+            .url = "git+https://github.com/pedronaugusto/shakedown#1f0ff62b777d6db0ca06d627daa30e121c71517f",
+            .hash = "shakedown-0.7.0-BR8U443UHABxOaOoPuWWAPcpB6yZo--Hyq6q_I7hCuOF",
         },
         .preflight = .{
             .url = "git+https://github.com/pedronaugusto/preflight#9189aab55e425bd6003ccd3fbd3f3c83ef1acfe9",
