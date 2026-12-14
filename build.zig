@@ -63,6 +63,5 @@ pub fn dev(b: *std.Build, tools: type) void {
     tools.preflight.addConsumerCheck(b, p, .{
         .package = "probe",
         .program = p.path("ci/consumer.zig"),
-        .packages = &.{ p.dependency("aegis", .{}), p.dependency("xenoglyph", .{}), p.dependency("warp", .{}), p.dependency("strand", .{}), p.dependency("airlock", .{}), p.dependency("spectra", .{}) },
     });
 }
