@@ -33,4 +33,5 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Pins warp 4fbe707, the commit preflight pins, so a build with both has one warp; its sources are those of 449d5f6, pinned before.
 - Requires Zig 0.17.1 (`minimum_zig_version`), the family's Zig.
