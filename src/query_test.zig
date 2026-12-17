@@ -22,6 +22,9 @@ const Pipeline = @import("analysis/Pipeline.zig");
 const segment = @import("segment.zig");
 const Held = @import("Held.zig");
 const reference = @import("testing/reference.zig");
+/// Built for the fuzzer, `check` runs the fuzzer's inputs, not the seeded cases: what a
+/// test asserts about how the cases went holds only outside it.
+const fuzzing = @import("builtin").fuzz;
 
 const testing = std.testing;
 const gen = shakedown.gen;
@@ -340,6 +343,7 @@ test "block-max WAND gives the hits of every document scored, bit for bit, and p
     wand_scored = 0;
     exhaustive_scored = 0;
     try shakedown.check(testing.allocator, {}, wandMatches, .{ .seed = 0x7761_6e64, .cases = 30 });
+    if (fuzzing) return;
     // The bounds pruned: stretches were passed, and fewer documents scored.
     // Measured: 4,789 stretches passed, 13,098 documents scored of 38,894
     // (14 s in Debug on macOS).
@@ -518,6 +522,7 @@ test "the block-max conjunction gives the hits of every match scored, bit for bi
     conjunction_scored = 0;
     conjunction_exhaustive = 0;
     try shakedown.check(testing.allocator, {}, conjunctionMatches, .{ .seed = 0x636f_6e6a, .cases = 30 });
+    if (fuzzing) return;
     // Measured: 230 windows passed, 9,781 matches scored of 10,273 (8 s in
     // Debug on macOS): random terms rarely leave a block below the bar.
     try testing.expect(conjunction_skipped > 0);
@@ -678,6 +683,7 @@ test "fuzz: queries over a damaged segment answer within it or are Corrupt, neve
     damaged_answered = 0;
     damaged_corrupt = 0;
     try shakedown.check(testing.allocator, {}, damagedSegment, .{ .seed = 0x6461_6d67, .cases = 150 });
+    if (fuzzing) return;
     // Every outcome was reached: a segment refused, a query refused, one answered.
     try testing.expect(damaged_refused > 0 and damaged_corrupt > 0 and damaged_answered > 0);
 }
