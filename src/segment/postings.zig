@@ -37,6 +37,7 @@ const std = @import("std");
 const aegis = @import("aegis");
 const bitpack = @import("../encoding/bitpack.zig");
 const varint = @import("../encoding/varint.zig");
+const sorting = @import("../sorting.zig");
 const source_mod = @import("source.zig");
 
 const Allocator = std.mem.Allocator;
@@ -142,12 +143,12 @@ fn competitive(block: []const Posting, lengths: ?[]const u32, out: *[max_impacts
     for (block, pairs[0..block.len]) |p, *pair| pair.* = .{ .freq = p.freq, .length = if (lengths) |l| l[p.doc] else 1 };
     const all = pairs[0..block.len];
     // Highest frequency first, shortest first among equals: a pair is
-    // competitive when it is shorter than every pair before it.
-    std.mem.sort(Impact, all, {}, struct {
-        fn before(_: void, a: Impact, b: Impact) bool {
-            return a.freq > b.freq or (a.freq == b.freq and a.length < b.length);
-        }
-    }.before);
+    // competitive when it is shorter than every pair before it. As keys
+    // rising: the frequency inverted, then the length.
+    var keys: [block_len]sorting.Key = undefined;
+    for (all, keys[0..all.len]) |pair, *k| k.* = .{ ~@as(u64, pair.freq), pair.length };
+    sorting.rising(keys[0..all.len]);
+    for (all, keys[0..all.len]) |*pair, k| pair.* = .{ .freq = @intCast(~k[0]), .length = @intCast(k[1]) };
     // Above every length, so the first pair, of the highest frequency, is
     // kept whatever its length.
     var shortest: u64 = std.math.maxInt(u64);

@@ -37,6 +37,7 @@ const Manifest = @import("Manifest.zig");
 const Opened = @import("Opened.zig");
 const Held = @import("Held.zig");
 const merge = @import("merge.zig");
+const sorting = @import("sorting.zig");
 const Reader = @import("Reader.zig");
 const committed = @import("committed.zig");
 const bitmap = @import("encoding.zig").bitmap;
@@ -595,7 +596,11 @@ fn prune(w: *Writer, io: Io) PruneError!void {
     while (it.next(io) catch |err| return pruneListed(err)) |entry| {
         if (Manifest.generationOf(entry.name)) |g| try generations.append(a, g);
     }
-    std.mem.sort(u64, generations.items, {}, std.sort.desc(u64));
+    // Newest first.
+    const by_generation = try a.alloc(sorting.Key, generations.items.len);
+    for (by_generation, generations.items) |*k, g| k.* = .{ g, 0 };
+    sorting.rising(by_generation);
+    for (generations.items, 0..) |*g, i| g.* = by_generation[by_generation.len - 1 - i][0];
     const keep = @min(generations.items.len, w.options.keep_commits);
     // What the kept manifests name: each segment, and its deletions file.
     var named: std.AutoHashMapUnmanaged(files.Named, void) = .empty;

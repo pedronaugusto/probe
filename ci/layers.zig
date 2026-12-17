@@ -2,6 +2,7 @@
 const gantry = @import("gantry");
 
 pub const layers: []const gantry.rules.Layer = &.{
+    .{ .name = "sorting", .patterns = &.{"src/sorting.zig"} },
     .{ .name = "vocabulary", .patterns = &.{ "src/ids.zig", "src/Limits.zig", "src/Schema.zig" } },
     .{ .name = "analysis", .patterns = &.{ "src/analysis/words.zig", "src/analysis/identifier.zig", "src/analysis/Pipeline.zig" } },
     .{ .name = "analysis entry", .patterns = &.{"src/analysis.zig"} },
@@ -43,6 +44,7 @@ pub const references: []const gantry.rules.ReferenceRule = &package_references;
 
 /// Every production source, so a file added without a layer is refused.
 pub const required = [_][]const u8{
+    "src/sorting.zig",
     "src/ids.zig",
     "src/Limits.zig",
     "src/Schema.zig",

@@ -5,6 +5,7 @@ const probe = @import("probe.zig");
 test {
     std.testing.refAllDecls(probe);
     _ = @import("bitpack_test.zig");
+    _ = @import("sorting.zig");
     _ = @import("fst_test.zig");
     _ = @import("bitmap_test.zig");
     _ = @import("schema_test.zig");

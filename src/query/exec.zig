@@ -41,6 +41,7 @@ const wand = @import("wand.zig");
 const bm25 = @import("../bm25.zig");
 const Schema = @import("../Schema.zig");
 const Limits = @import("../Limits.zig");
+const sorting = @import("../sorting.zig");
 const Reader = @import("../Reader.zig");
 const segment = @import("../segment.zig");
 const fst = @import("../encoding.zig").fst;
@@ -889,13 +890,12 @@ fn compileNode(r: *Run, seg: *const segment.read.Segment, plan: *const Plan) Err
                 const one = try termOf(r, seg, p.phrase.field, bytes, p.weight, true) orelse return .{ .kind = .none };
                 t.* = one.*;
             }
+            // The rarest term first; equals by their place.
+            const by_freq = try arena.alloc(sorting.Key, terms.len);
+            for (by_freq, terms, 0..) |*k, *t, i| k.* = .{ t.reader.docFreq(), i };
+            sorting.rising(by_freq);
             const order = try arena.alloc(usize, terms.len);
-            for (order, 0..) |*o, i| o.* = i;
-            std.mem.sort(usize, order, terms, struct {
-                fn lessThan(ts: []Term, a: usize, b: usize) bool {
-                    return ts[a].reader.docFreq() < ts[b].reader.docFreq();
-                }
-            }.lessThan);
+            for (order, by_freq) |*o, k| o.* = @intCast(k[1]);
             const lists = try arena.alloc(std.ArrayList(u32), terms.len);
             @memset(lists, .empty);
             const ph = try arena.create(Phrase);
@@ -939,15 +939,14 @@ fn compileNode(r: *Run, seg: *const segment.read.Segment, plan: *const Plan) Err
                 },
                 else => {
                     a.positive[p] = try compileNode(r, seg, c);
-                    a.order[p] = p;
                     p += 1;
                 },
             };
-            std.mem.sort(usize, a.order, a.positive, struct {
-                fn lessThan(its: []Iter, x: usize, y: usize) bool {
-                    return its[x].cost() < its[y].cost();
-                }
-            }.lessThan);
+            // The cheapest first; equals by their place.
+            const by_cost = try arena.alloc(sorting.Key, a.positive.len);
+            for (by_cost, a.positive, 0..) |*k, *it, i| k.* = .{ it.cost(), i };
+            sorting.rising(by_cost);
+            for (a.order, by_cost) |*o, k| o.* = @intCast(k[1]);
             return .{ .kind = .{ .@"and" = a } };
         },
         .@"or" => |children| {

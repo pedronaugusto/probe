@@ -29,6 +29,7 @@ const encoding = @import("encoding.zig");
 const bitmap = encoding.bitmap;
 const fst = encoding.fst;
 const segment = @import("segment.zig");
+const sorting = @import("sorting.zig");
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -584,8 +585,10 @@ pub const Policy = struct {
         }
         if (best_score == null) return out[0..0];
         const chosen = out[0..best.count];
-        @memcpy(chosen, best.members[0..best.count]);
-        std.mem.sort(usize, chosen, {}, std.sort.asc(usize));
+        var places: [best.members.len]sorting.Key = undefined;
+        for (places[0..best.count], best.members[0..best.count]) |*k, place| k.* = .{ place, 0 };
+        sorting.rising(places[0..best.count]);
+        for (chosen, places[0..best.count]) |*c, k| c.* = @intCast(k[0]);
         return chosen;
     }
 

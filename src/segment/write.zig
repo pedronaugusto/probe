@@ -36,6 +36,7 @@ const Schema = @import("../Schema.zig");
 const Pipeline = @import("../analysis/Pipeline.zig");
 const fst = @import("../encoding/fst.zig");
 const varint = @import("../encoding/varint.zig");
+const sorting = @import("../sorting.zig");
 const files = @import("files.zig");
 const postings = @import("postings.zig");
 const positions = @import("positions.zig");
@@ -354,29 +355,21 @@ pub fn appendIds(gpa: Allocator, out: *std.ArrayList(u8), ids: []const u64) Allo
     const pairs = try gpa.alloc([2]u64, ids.len);
     defer gpa.free(pairs);
     for (pairs, ids, 0..) |*p, id, doc| p.* = .{ id, doc };
-    std.mem.sort([2]u64, pairs, {}, struct {
-        fn lessThan(_: void, x: [2]u64, y: [2]u64) bool {
-            return x[0] < y[0] or (x[0] == y[0] and x[1] < y[1]);
-        }
-    }.lessThan);
+    sorting.rising(pairs);
     // Each document added after another with its id, and that one, by doc.
-    var earlier: std.ArrayList([2]u32) = .empty;
+    var earlier: std.ArrayList(sorting.Key) = .empty;
     defer earlier.deinit(gpa);
     var later: usize = 1;
     while (later < pairs.len) : (later += 1) {
         const one = pairs[later - 1];
         const two = pairs[later];
-        if (one[0] == two[0]) try earlier.append(gpa, .{ @intCast(two[1]), @intCast(one[1]) });
+        if (one[0] == two[0]) try earlier.append(gpa, .{ two[1], one[1] });
     }
-    std.mem.sort([2]u32, earlier.items, {}, struct {
-        fn lessThan(_: void, x: [2]u32, y: [2]u32) bool {
-            return x[0] < y[0];
-        }
-    }.lessThan);
+    sorting.rising(earlier.items);
     try varint.append(gpa, out, earlier.items.len);
     for (earlier.items) |e| {
-        try appendInt(gpa, out, u32, e[0]);
-        try appendInt(gpa, out, u32, e[1]);
+        try appendInt(gpa, out, u32, @intCast(e[0]));
+        try appendInt(gpa, out, u32, @intCast(e[1]));
     }
     // Each id to its last document: the last of each run.
     var map: fst.Builder = .init(gpa);
