@@ -26,7 +26,6 @@ pub const Files = struct {
 
     pub fn deinit(f: *Files) void {
         f.close();
-        f.open.deinit(testing.allocator);
         f.tmp.cleanup();
     }
 
@@ -48,10 +47,12 @@ pub const Files = struct {
         return opened;
     }
 
-    /// Closes every file opened so far.
+    /// Closes every file opened so far, and frees their list: a case ends
+    /// here, and under the fuzzer each input's allocations are checked on
+    /// their own, so nothing it allocated may be kept for the next.
     pub fn close(f: *Files) void {
         for (f.open.items) |file| file.close(io);
-        f.open.clearRetainingCapacity();
+        f.open.clearAndFree(testing.allocator);
     }
 };
 
@@ -101,6 +102,14 @@ test "a window gives a body's bytes alike from memory and from a file, and refus
     var files: Files = .init();
     defer files.deinit();
     try shakedown.check(testing.allocator, &files, sameBytes, .{ .seed = 0x77696e64, .cases = 500 });
+}
+
+test "a case's files keep no memory past its close, as the fuzzer checks each input's alone" {
+    var files: Files = .init();
+    defer files.deinit();
+    _ = try files.source("0123456789abcdef", true);
+    files.close();
+    try testing.expectEqual(0, files.open.capacity);
 }
 
 test "a file cut short under an open reader is refused, not read past" {
