@@ -73,9 +73,10 @@ fn term(field: u32, bytes: []const u8) Node {
     return .{ .term = .{ .field = field, .bytes = bytes } };
 }
 
-/// A word in the default fields, the text ones.
-fn anyText(bytes: []const u8) Node {
-    return .{ .@"or" = &.{ term(body, bytes), term(title, bytes) } };
+/// A word in the default fields, the text ones. Built at compile time, so its clauses are static
+/// memory: built at run time they were this call's stack, gone when it returned.
+fn anyText(comptime bytes: []const u8) Node {
+    return comptime .{ .@"or" = &.{ term(body, bytes), term(title, bytes) } };
 }
 
 test "each form of the language reads as its tree" {
