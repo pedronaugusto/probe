@@ -32,8 +32,8 @@
     },
     .dev_dependencies = .{
         .shakedown = .{
-            .url = "git+https://github.com/pedronaugusto/shakedown#8e7c8cbab751819df67cbc4f89cae95110b0bdcf",
-            .hash = "shakedown-0.8.0-BR8U48UiHQASdfndABmrP0M8wk6QMVh9kWch_Zqz5iNB",
+            .url = "git+https://github.com/pedronaugusto/shakedown#97da3c17167c077aab616a8561fa03c3b9ec529c",
+            .hash = "shakedown-0.8.0-BR8U48UiHQBnlF6NciAgq9xflp3MXnRWK7xaD1pcSKLc",
         },
         .preflight = .{
             .url = "git+https://github.com/pedronaugusto/preflight#8a445241d953b4bd8cf9023125b4e6b180171396",
