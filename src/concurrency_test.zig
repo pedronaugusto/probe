@@ -251,7 +251,10 @@ fn gpa() std.mem.Allocator {
 
 fn body(proof: Proof, c: *shakedown.Case) anyerror!void {
     run_allocator = .init(std.heap.page_allocator, .{ .stack_trace_frames = 0 });
-    const sim = try c.sim(.{ .fs = .{ .names = names }, .executor = .threads });
+    // A search beside the writer runs the query, the segment readers and the scorers on a task's
+    // stack: under ThreadSanitizer on x86_64 Linux that passed shakedown's 256 KiB a task. Two or
+    // three tasks run here, and a task's stack is reserved, not committed.
+    const sim = try c.sim(.{ .fs = .{ .names = names }, .executor = .threads, .stack_size = .fromRaw(4 * 1024 * 1024) });
     const outcome = if (proof.search) sim.run(runSearch, .{ sim.io(), proof.scenario }) else sim.run(run, .{ sim.io(), proof.scenario });
     if (run_allocator.deinit() != 0) return error.MemoryLeaked;
     switch (outcome) {
