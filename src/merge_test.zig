@@ -153,7 +153,12 @@ fn asBuilt(_: void, case: *shakedown.Case) anyerror!void {
 }
 
 test "segments merged are the segment built from their live documents, byte for byte" {
-    try shakedown.check(testing.allocator, {}, asBuilt, .{ .seed = 0x6d657267, .cases = 120 });
+    // A segment whose one document is deleted: its fields' terms are only
+    // in deleted documents, which a merge wrote as fields of no terms and a
+    // segment built from the live documents leaves out (title and body;
+    // title alone).
+    const regressions = [_][]const u8{ "0:0:0:0:0:0:0:3:0:0:0:0:1", "0:0:0:0:0:0:0:0:0:1" };
+    try shakedown.check(testing.allocator, {}, asBuilt, .{ .seed = 0x6d657267, .cases = 120, .regressions = &regressions });
 }
 
 fn flipped(_: void, case: *shakedown.Case) anyerror!void {

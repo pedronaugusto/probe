@@ -234,7 +234,6 @@ fn mergeTerms(m: *Merge, dictionary: *std.ArrayList(u8)) Error!void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    var indexed: u32 = 0;
     var places: std.ArrayList(u32) = .empty;
     for (m.schema, 0..) |_, p| {
         const place: u32 = @intCast(p);
@@ -242,7 +241,6 @@ fn mergeTerms(m: *Merge, dictionary: *std.ArrayList(u8)) Error!void {
             if ((in.segment.dictionary.field(place) catch return m.refuse(i, .terms)) != null) break;
         } else continue;
         try places.append(a, place);
-        indexed += 1;
     }
     // Where each input's entries of each field start, to end the field
     // before it.
@@ -257,7 +255,12 @@ fn mergeTerms(m: *Merge, dictionary: *std.ArrayList(u8)) Error!void {
             first.* = if (field.terms == 0) null else (field.address(0) catch return m.refuse(i, .terms)).postings;
         }
     }
-    try terms.begin(gpa, dictionary, indexed);
+    // The fields written, after them: a field whose every term is only in
+    // deleted documents has none to write, and is left out as a segment
+    // built from the live documents leaves it out.
+    var fields: std.ArrayList(u8) = .empty;
+    defer fields.deinit(gpa);
+    var indexed: u32 = 0;
     var t: TermState = .{};
     defer t.deinit(gpa);
     for (places.items) |place| {
@@ -298,8 +301,12 @@ fn mergeTerms(m: *Merge, dictionary: *std.ArrayList(u8)) Error!void {
             writer.add(key.items, address) catch |err| return write.rising(err);
             try m.checkCancel();
         }
-        try writer.finish(place, dictionary);
+        if (writer.terms == 0) continue;
+        try writer.finish(place, &fields);
+        indexed += 1;
     }
+    try terms.begin(gpa, dictionary, indexed);
+    try dictionary.appendSlice(gpa, fields.items);
 }
 
 /// One merged term's postings and tokens being gathered.
