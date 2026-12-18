@@ -33,6 +33,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Development on shakedown 97da3c1 (8e7c8cb, on preflight 8a44524), whose fault plans cancel a call only where a cancel can land: its every-fault run had canceled the removal airlock makes under blocked cancel protection, on FreeBSD, where no rename refuses to replace and airlock links instead.
+- Development on shakedown 97da3c1 (8e7c8cb, on preflight 67c59be), whose fault plans cancel a call only where a cancel can land: its every-fault run had canceled the removal airlock makes under blocked cancel protection, on FreeBSD, where no rename refuses to replace and airlock links instead.
 - Pins warp 4fbe707, the commit preflight pins, so a build with both has one warp; its sources are those of 449d5f6, pinned before.
 - Requires Zig 0.17.1 (`minimum_zig_version`), the family's Zig.
