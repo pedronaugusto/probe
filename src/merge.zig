@@ -563,7 +563,7 @@ pub const Policy = struct {
         }
         const eligible = out[0..n];
         if (eligible.len <= b.segments and deleted <= b.deleted) return out[0..0];
-        std.mem.sort(usize, eligible, sizes, struct {
+        std.mem.sortUnstable(usize, eligible, sizes, struct {
             fn moreThan(s: []const Size, x: usize, y: usize) bool {
                 const a = liveBytes(s[x]);
                 const c = liveBytes(s[y]);

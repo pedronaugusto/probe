@@ -54,7 +54,7 @@ fn found(r: *Index.Reader, q: *Index.Query, out: []u64) ![]u64 {
     defer hits.deinit();
     for (hits.hits, out[0..hits.hits.len]) |h, *o| o.* = h.id.raw();
     const seqs = out[0..hits.hits.len];
-    std.mem.sort(u64, seqs, {}, std.sort.asc(u64));
+    std.mem.sortUnstable(u64, seqs, {}, std.sort.asc(u64));
     return seqs;
 }
 

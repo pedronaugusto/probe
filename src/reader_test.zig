@@ -40,7 +40,7 @@ pub fn holds(r: *const Reader, read_io: std.Io, gpa: std.mem.Allocator, out: *st
             try out.append(gpa, .{ .id = seg.idOf(doc), .serial = try std.fmt.parseInt(u32, values[0].bytes, 10) });
         }
     }
-    std.mem.sort(Doc, out.items, {}, lessThan);
+    std.mem.sortUnstable(Doc, out.items, {}, lessThan);
 }
 
 /// `r` holds exactly `want`, in any order.
@@ -48,7 +48,7 @@ pub fn expectHolds(r: *const Reader, want: []const Doc) !void {
     const gpa = testing.allocator;
     const sorted = try gpa.dupe(Doc, want);
     defer gpa.free(sorted);
-    std.mem.sort(Doc, sorted, {}, lessThan);
+    std.mem.sortUnstable(Doc, sorted, {}, lessThan);
     var got: std.ArrayList(Doc) = .empty;
     defer got.deinit(gpa);
     try holds(r, io, gpa, &got);

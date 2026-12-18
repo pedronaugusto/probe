@@ -250,13 +250,13 @@ pub const Builder = struct {
 
     fn writeField(b: *Builder, schema: Schema.Field, field: *Field, place: u32, stream: *files.Stream, entry: *std.ArrayList(u8), dictionary: *std.ArrayList(u8)) WriteError!void {
         const gpa = b.gpa;
-        // The terms in byte order.
+        // The terms in byte order: distinct, so no order of equals to keep.
         const order = try gpa.alloc(Order, field.terms.items.len);
         defer gpa.free(order);
         var it = field.places.iterator();
         var n: usize = 0;
         while (it.next()) |e| : (n += 1) order[n] = .{ .term = e.key_ptr.*, .index = e.value_ptr.* };
-        std.mem.sort(Order, order, {}, Order.lessThan);
+        std.mem.sortUnstable(Order, order, {}, Order.lessThan);
         var writer: terms.FieldWriter = .init(gpa);
         defer writer.deinit();
         var slices: std.ArrayList([]const positions.Token) = .empty;

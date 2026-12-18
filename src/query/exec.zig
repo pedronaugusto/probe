@@ -371,7 +371,7 @@ const Best = struct {
     }
 
     fn finish(b: *Best) Allocator.Error![]Hit {
-        std.mem.sort(Hit, b.heap.items, b.order, Hit.ranks);
+        std.mem.sortUnstable(Hit, b.heap.items, b.order, Hit.ranks);
         return b.heap.toOwnedSlice(b.gpa);
     }
 };

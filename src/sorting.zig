@@ -1,8 +1,10 @@
 //! The package's sorts of keys, compiled once: pairs of u64 rising, the first then the
 //! second. A sort of places by some value is one of keys (the value, the place), which keeps
-//! equal values in their places' order as a stable sort does. std's stable sort, compiled
-//! again for each element type and comparator, was about a tenth of the test build's LLVM IR:
-//! 18 instances of some 5,000 instructions each.
+//! equal values in their places' order as a stable sort does; keys that compare equal are
+//! the same key, so the sort need not be stable. std's sorts are compiled again for each
+//! element type and comparator, its stable one at about 6,400 LLVM instructions an instance
+//! and its unstable one (pdq) at about 1,800, so probe's sorts are unstable wherever equal
+//! elements cannot be told apart or a comparator orders every pair.
 const std = @import("std");
 
 /// A value and what decides between equal values.
@@ -10,7 +12,7 @@ pub const Key = [2]u64;
 
 /// Sorts `keys` rising: by their first, then by their second.
 pub fn rising(keys: []Key) void {
-    std.mem.sort(Key, keys, {}, before);
+    std.mem.sortUnstable(Key, keys, {}, before);
 }
 
 fn before(_: void, a: Key, b: Key) bool {

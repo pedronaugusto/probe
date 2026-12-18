@@ -42,7 +42,7 @@ fn build(s: *shakedown.Source, m: *Model) void {
             used += term.len;
             t.* = term;
         }
-        std.mem.sort([]const u8, raw[0..n], {}, lessThan);
+        std.mem.sortUnstable([]const u8, raw[0..n], {}, lessThan);
         // Distinct, rising.
         for (raw[0..n]) |t| {
             if (m.counts[p] > 0 and std.mem.eql(u8, m.words[p][m.counts[p] - 1], t)) continue;

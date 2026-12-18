@@ -268,7 +268,7 @@ pub const Snapshot = struct {
             defer _ = scratch.reset(.retain_capacity);
             if (try s.score(scratch.allocator(), root, d)) |v| try hits.append(gpa, .{ .segment = d.segment, .doc = d.doc, .score = v });
         }
-        std.mem.sort(exec.Hit, hits.items, {}, struct {
+        std.mem.sortUnstable(exec.Hit, hits.items, {}, struct {
             fn lessThan(_: void, a: exec.Hit, b: exec.Hit) bool {
                 return a.before(b);
             }
@@ -306,7 +306,7 @@ pub fn phraseFrequency(gpa: Allocator, tokens: []const Token, p: Tree.Phrase) Al
     @memset(lists, .empty);
     for (p.terms, lists) |term, *list| {
         for (tokens) |t| if (std.mem.eql(u8, t.term, term)) try list.append(gpa, t.position);
-        std.mem.sort(u32, list.items, {}, std.sort.asc(u32));
+        std.mem.sortUnstable(u32, list.items, {}, std.sort.asc(u32));
     }
     const span = p.positions[p.positions.len - 1] - p.positions[0];
     var freq: f32 = 0;

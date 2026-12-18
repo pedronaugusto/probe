@@ -75,7 +75,8 @@ fn competitive(m: Model, block: []const Posting, out: []Impact) []Impact {
             n += 1;
         }
     }
-    std.mem.sort(Impact, out[0..n], {}, struct {
+    // Of two competitive pairs of one frequency the shorter beats the other: the frequencies are distinct.
+    std.mem.sortUnstable(Impact, out[0..n], {}, struct {
         fn less(_: void, a: Impact, b: Impact) bool {
             return a.freq < b.freq;
         }
