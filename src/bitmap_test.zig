@@ -5,6 +5,7 @@ const shakedown = @import("shakedown");
 const bitmap = @import("probe.zig").bitmap;
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const gen = shakedown.gen;
 
 fn againstList(_: void, case: *shakedown.Case) anyerror!void {
@@ -25,16 +26,16 @@ fn againstList(_: void, case: *shakedown.Case) anyerror!void {
     const view = try bitmap.View.parse(bytes, docs);
     var held: u32 = 0;
     for (0..docs) |doc| {
-        try testing.expectEqual(model[doc], view.has(@intCast(doc)));
-        try testing.expectEqual(model[doc], set.has(@intCast(doc)));
+        try expect.equal(model[doc], view.has(@intCast(doc)));
+        try expect.equal(model[doc], set.has(@intCast(doc)));
         held += @intFromBool(model[doc]);
     }
-    try testing.expectEqual(held, view.count());
-    try testing.expectEqual(held, set.count());
+    try expect.equal(held, view.count());
+    try expect.equal(held, set.count());
     // A generation started from this one holds the same.
     var next = try bitmap.Bitmap.fromView(gpa, view);
     defer next.deinit(gpa);
-    try testing.expectEqualSlices(u64, set.words, next.words);
+    try expect.equalSlices(u64, set.words, next.words);
 }
 
 test "a set written reads back as the doc ids added, and a generation starts from it" {
@@ -45,9 +46,9 @@ test "a bit past the last doc, or bytes of another length, are refused" {
     var bytes: [16]u8 = @splat(0);
     _ = try bitmap.View.parse(&bytes, 70);
     bytes[8] = 1 << 6;
-    try testing.expectError(error.Corrupt, bitmap.View.parse(&bytes, 70));
-    try testing.expectError(error.Corrupt, bitmap.View.parse(bytes[0..8], 70));
-    try testing.expectError(error.Corrupt, bitmap.View.parse(&bytes, 200));
+    try expect.failure(error.Corrupt, bitmap.View.parse(&bytes, 70));
+    try expect.failure(error.Corrupt, bitmap.View.parse(bytes[0..8], 70));
+    try expect.failure(error.Corrupt, bitmap.View.parse(&bytes, 200));
 }
 
 fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {

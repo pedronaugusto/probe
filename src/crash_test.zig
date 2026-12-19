@@ -14,6 +14,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const Io = std.Io;
 const shakedown = @import("shakedown");
 const seam = @import("airlock.testing");
@@ -204,7 +205,7 @@ fn everyCrashIn(shard: shakedown.EveryCrashOptions.Shard, merge: bool) !void {
         return err;
     };
     // Every state of every point was tried.
-    try testing.expectEqual(@as(u64, 0), done.bounded);
+    try expect.equal(@as(u64, 0), done.bounded);
     try testing.expect(done.runs > 1);
 }
 

@@ -7,6 +7,7 @@ const shakedown = @import("shakedown");
 const columns = @import("segment.zig").columns;
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const gen = shakedown.gen;
 
 const max_docs = 700;
@@ -33,16 +34,16 @@ fn againstValues(_: void, case: *shakedown.Case) anyerror!void {
     defer bytes.deinit(gpa);
     try columns.write(gpa, &bytes, values);
     const column = try columns.Column.parse(bytes.items, @intCast(values.len));
-    try testing.expectEqual(@as(u32, @intCast((values.len + 127) / 128)), column.blocks());
+    try expect.equal(@as(u32, @intCast((values.len + 127) / 128)), column.blocks());
     for (0..column.blocks()) |b| {
         const block = values[b * 128 .. @min(b * 128 + 128, values.len)];
-        try testing.expectEqual(columns.Bounds{ .min = std.mem.min(u64, block), .max = std.mem.max(u64, block) }, column.bounds(@intCast(b)));
+        try expect.equal(columns.Bounds{ .min = std.mem.min(u64, block), .max = std.mem.max(u64, block) }, column.bounds(@intCast(b)));
     }
     var cursor: columns.Cursor = .init(column);
     if (values.len == 0) return;
     for (0..2 * values.len) |_| {
         const doc = gen.intRange(s, u32, 0, @intCast(values.len - 1));
-        try testing.expectEqual(values[doc], try cursor.get(doc));
+        try expect.equal(values[doc], try cursor.get(doc));
     }
 }
 

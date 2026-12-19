@@ -6,6 +6,7 @@
 //! and its unstable one (pdq) at about 1,800, so probe's sorts are unstable wherever equal
 //! elements cannot be told apart or a comparator orders every pair.
 const std = @import("std");
+const expect = @import("shakedown").expect;
 
 /// A value and what decides between equal values.
 pub const Key = [2]u64;
@@ -22,5 +23,5 @@ fn before(_: void, a: Key, b: Key) bool {
 test "keys rise by their first, then by their second" {
     var keys = [_]Key{ .{ 3, 1 }, .{ 1, 4 }, .{ 3, 0 }, .{ 0, std.math.maxInt(u64) }, .{ 1, 4 } };
     rising(&keys);
-    try std.testing.expectEqualSlices(Key, &.{ .{ 0, std.math.maxInt(u64) }, .{ 1, 4 }, .{ 1, 4 }, .{ 3, 0 }, .{ 3, 1 } }, &keys);
+    try expect.equalSlices(Key, &.{ .{ 0, std.math.maxInt(u64) }, .{ 1, 4 }, .{ 1, 4 }, .{ 3, 0 }, .{ 3, 1 } }, &keys);
 }

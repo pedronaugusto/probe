@@ -7,6 +7,7 @@ const xenoglyph = @import("xenoglyph");
 const analysis = @import("analysis.zig");
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const gen = shakedown.gen;
 const Pipeline = analysis.Pipeline;
 
@@ -21,11 +22,11 @@ fn expectTokens(comptime kind: @import("Schema.zig").Analysis, text: []const u8,
             return error.TestExpectedEqual;
         };
         try testing.expectEqualStrings(w.term, t.term);
-        try testing.expectEqual(w.position, t.position);
-        try testing.expectEqual(w.start, t.start);
-        try testing.expectEqual(w.end, t.end);
+        try expect.equal(w.position, t.position);
+        try expect.equal(w.start, t.start);
+        try expect.equal(w.end, t.end);
     }
-    try testing.expectEqual(null, tokens.next());
+    try expect.equal(null, tokens.next());
 }
 
 test "words are UAX #29's word-like segments, folded by NFKC_Casefold" {
@@ -143,11 +144,11 @@ fn wordsAgainstXenoglyph(_: void, case: *shakedown.Case) anyerror!void {
         if (want.len == 0) continue;
         const t = tokens.next() orelse return error.TestExpectedEqual;
         try testing.expectEqualStrings(want, t.term);
-        try testing.expectEqual(position, t.position);
-        try testing.expectEqual(span.start.raw(), t.start);
-        try testing.expectEqual(span.end.raw(), t.end);
+        try expect.equal(position, t.position);
+        try expect.equal(span.start.raw(), t.start);
+        try expect.equal(span.end.raw(), t.end);
     }
-    try testing.expectEqual(null, tokens.next());
+    try expect.equal(null, tokens.next());
 }
 
 test "words and their terms are xenoglyph's word-like segments and NFKC_Casefold, cut on a code point" {
@@ -196,18 +197,18 @@ fn identifiersAgainstWords(_: void, case: *shakedown.Case) anyerror!void {
         try testing.expect(t.start >= w.start and t.end <= w.end);
         if (t.start == w.start and t.end == w.end) {
             // The whole word, before its parts, as `.words` gives it.
-            try testing.expectEqual(w.start, w.at);
+            try expect.equal(w.start, w.at);
             const next = whole.next() orelse return error.TestUnexpectedResult;
             try testing.expectEqualStrings(next.term, t.term);
-            try testing.expectEqual(next.start, t.start);
-            try testing.expectEqual(next.end, t.end);
+            try expect.equal(next.start, t.start);
+            try expect.equal(next.end, t.end);
         } else {
             // A part, after the one before it.
             try testing.expect(t.start >= w.at);
             w.at = t.end;
         }
     }
-    try testing.expectEqual(null, whole.next());
+    try expect.equal(null, whole.next());
 }
 
 test "with identifiers, the words are as without, each followed by its parts in order inside it" {
@@ -238,8 +239,8 @@ fn partsCoverTheirClasses(_: void, case: *shakedown.Case) anyerror!void {
     var at: usize = 0;
     while (at < word.len) {
         const d = xenoglyph.utf8.decode(word[at..]);
-        try testing.expectEqual(kindOf(d.code_point) == .part, inside[at]);
-        for (inside[at..][0..d.len]) |b| try testing.expectEqual(inside[at], b);
+        try expect.equal(kindOf(d.code_point) == .part, inside[at]);
+        for (inside[at..][0..d.len]) |b| try expect.equal(inside[at], b);
         at += d.len;
     }
     const counted = analysis.identifier.count(word);

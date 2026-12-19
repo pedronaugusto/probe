@@ -14,6 +14,7 @@ const Schema = @import("Schema.zig");
 const segment = @import("segment.zig");
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const gen = shakedown.gen;
 const io = testing.io;
 
@@ -167,7 +168,7 @@ fn againstModel(_: void, case: *shakedown.Case) anyerror!void {
             },
             .open_reader, .reopen_reader => |op| {
                 if (!any_commit) {
-                    try testing.expectError(error.NotFound, Reader.open(gpa, io, tmp.dir, &schema, .{}));
+                    try expect.failure(error.NotFound, Reader.open(gpa, io, tmp.dir, &schema, .{}));
                     continue;
                 }
                 const r = if (op == .reopen_reader and taken.items.len > 0)
@@ -213,7 +214,7 @@ test "a second writer of a directory is refused while the first holds its lock" 
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     var w: Writer = try .open(testing.allocator, io, tmp.dir, &schema, .{});
-    try testing.expectError(error.Locked, Writer.open(testing.allocator, io, tmp.dir, &schema, .{}));
+    try expect.failure(error.Locked, Writer.open(testing.allocator, io, tmp.dir, &schema, .{}));
     w.deinit(io);
     var again: Writer = try .open(testing.allocator, io, tmp.dir, &schema, .{});
     again.deinit(io);
@@ -226,12 +227,12 @@ test "an index opened with another schema is refused" {
     _ = try w.commit(io);
     w.deinit(io);
     var mismatch: Manifest.Mismatch = .{};
-    try testing.expectError(error.SchemaMismatch, Writer.open(testing.allocator, io, tmp.dir, schema[0..1], .{ .mismatch = &mismatch }));
+    try expect.failure(error.SchemaMismatch, Writer.open(testing.allocator, io, tmp.dir, schema[0..1], .{ .mismatch = &mismatch }));
     // The first field that differs: one the index recorded and was not asked for.
     const f = mismatch.what.field;
-    try testing.expectEqual(@as(usize, 1), f.place);
+    try expect.equal(@as(usize, 1), f.place);
     try testing.expectEqualStrings("serial", f.recorded.?.name);
-    try testing.expectEqual(null, f.asked);
+    try expect.equal(null, f.asked);
 }
 
 test "a field's scoring parameters are not recorded: an index opens with any" {

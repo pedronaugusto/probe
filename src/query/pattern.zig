@@ -17,6 +17,7 @@
 //!
 //! This file is internal. `probe.zig` is the package.
 const std = @import("std");
+const expect = @import("shakedown").expect;
 const spectra = @import("spectra");
 const xenoglyph = @import("xenoglyph");
 const words = @import("../analysis/words.zig");
@@ -175,6 +176,6 @@ test "a folded pattern compiles; one that does not read is refused" {
     defer arena.deinit();
     const a = arena.allocator();
     for ([_][]const u8{ "straße", "x\u{A0}y", "a\u{AD}+", "ＡＢ+", "ΣΟΦΙΑ.*" }) |p| _ = try prepare(a, p, true, 64);
-    try std.testing.expectError(error.Invalid, prepare(a, "a(b", true, 64));
-    try std.testing.expectError(error.Invalid, prepare(a, "[z-a]", false, 64));
+    try expect.failure(error.Invalid, prepare(a, "a(b", true, 64));
+    try expect.failure(error.Invalid, prepare(a, "[z-a]", false, 64));
 }

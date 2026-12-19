@@ -9,6 +9,7 @@ const warp = @import("warp");
 const Schema = @import("Schema.zig");
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const gen = shakedown.gen;
 const io = testing.io;
 
@@ -58,8 +59,8 @@ fn againstValues(files: *Files, case: *shakedown.Case) anyerror!void {
         const doc = gen.intRange(s, u32, 0, docs - 1);
         try st.read(io, gpa, doc, &buffer, &out);
         for (values[doc], out) |want, got| switch (want) {
-            .bytes => |b| try testing.expectEqualSlices(u8, b, got.bytes),
-            .numeric => |n| try testing.expectEqual(n, got.numeric),
+            .bytes => |b| try expect.equalSlices(u8, b, got.bytes),
+            .numeric => |n| try expect.equal(n, got.numeric),
         };
     }
 }
@@ -163,7 +164,7 @@ test "a block refused leaves the buffer within the bound" {
     var buffer: std.ArrayList(u8) = .empty;
     defer buffer.deinit(gpa);
     var out: [stored_fields]store.Value = undefined;
-    try testing.expectError(error.Corrupt, st.read(io, gpa, 0, &buffer, &out));
+    try expect.failure(error.Corrupt, st.read(io, gpa, 0, &buffer, &out));
     try testing.expect(buffer.items.len <= raw);
 }
 
@@ -183,7 +184,7 @@ fn tableFlip(_: void, case: *shakedown.Case) anyerror!void {
     // Any one bit of the table, the block count or its check.
     const flip = gen.intRange(s, usize, body.items.len - 8 - blocks * 20, body.items.len - 1);
     body.items[flip] ^= @as(u8, 1) << gen.intRange(s, u3, 0, 7);
-    try testing.expectError(error.Corrupt, store.Store.parse(gpa, io, .{ .memory = body.items }, docs, &schema, max_block));
+    try expect.failure(error.Corrupt, store.Store.parse(gpa, io, .{ .memory = body.items }, docs, &schema, max_block));
 }
 
 test "a store whose table has any one bit changed is refused when parsed" {

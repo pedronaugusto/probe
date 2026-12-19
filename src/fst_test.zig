@@ -7,6 +7,7 @@ const shakedown = @import("shakedown");
 const fst = @import("probe.zig").fst;
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const gen = shakedown.gen;
 
 const max_key = 8;
@@ -58,8 +59,8 @@ fn againstMap(_: void, case: *shakedown.Case) anyerror!void {
     const bytes = try build(gpa, kept.items);
     defer gpa.free(bytes);
     const f = try fst.Fst.parse(bytes);
-    try testing.expectEqual(@as(u64, kept.items.len), f.keys);
-    for (kept.items) |p| try testing.expectEqual(@as(?u64, p.value), try f.get(p.key));
+    try expect.equal(@as(u64, kept.items.len), f.keys);
+    for (kept.items) |p| try expect.equal(@as(?u64, p.value), try f.get(p.key));
     // A key not held reads as none.
     for (0..10) |_| {
         var buffer: [max_key]u8 = undefined;
@@ -67,7 +68,7 @@ fn againstMap(_: void, case: *shakedown.Case) anyerror!void {
         const held = for (kept.items) |p| {
             if (std.mem.eql(u8, p.key, key)) break p.value;
         } else null;
-        try testing.expectEqual(held, try f.get(key));
+        try expect.equal(held, try f.get(key));
     }
     // Every key with a prefix, in order.
     var prefix_buffer: [max_key]u8 = undefined;
@@ -80,9 +81,9 @@ fn againstMap(_: void, case: *shakedown.Case) anyerror!void {
         if (!std.mem.startsWith(u8, p.key, prefix)) continue;
         const entry = (try walk.next()).?;
         try testing.expectEqualStrings(p.key, entry.key);
-        try testing.expectEqual(p.value, entry.value);
+        try expect.equal(p.value, entry.value);
     }
-    try testing.expectEqual(@as(?fst.Fst.Walk.Entry, null), try walk.next());
+    try expect.equal(@as(?fst.Fst.Walk.Entry, null), try walk.next());
 }
 
 test "any keys with any values read back, and walk in order by prefix" {
@@ -102,23 +103,23 @@ test "keys sharing a suffix share its nodes" {
     defer out.deinit(gpa);
     try b.finish(&out);
     // The root, then one chain of "suffix" for all 26: seven nodes after it.
-    try testing.expectEqual(@as(u64, 8), b.nodes);
+    try expect.equal(@as(u64, 8), b.nodes);
 }
 
 test "keys out of order, or twice, are refused" {
     var b: fst.Builder = .init(testing.allocator);
     defer b.deinit();
     try b.add("b", 1);
-    try testing.expectError(error.NotRising, b.add("a", 2));
-    try testing.expectError(error.NotRising, b.add("b", 2));
+    try expect.failure(error.NotRising, b.add("a", 2));
+    try expect.failure(error.NotRising, b.add("b", 2));
     try b.add("ba", 3);
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(testing.allocator);
     try b.finish(&out);
     const f = try fst.Fst.parse(out.items);
-    try testing.expectEqual(@as(?u64, 1), try f.get("b"));
-    try testing.expectEqual(@as(?u64, 3), try f.get("ba"));
-    try testing.expectEqual(@as(?u64, null), try f.get("a"));
+    try expect.equal(@as(?u64, 1), try f.get("b"));
+    try expect.equal(@as(?u64, 3), try f.get("ba"));
+    try expect.equal(@as(?u64, null), try f.get("a"));
 }
 
 test "the empty key and an empty FST" {
@@ -126,12 +127,12 @@ test "the empty key and an empty FST" {
     const none = try build(gpa, &.{});
     defer gpa.free(none);
     const empty = try fst.Fst.parse(none);
-    try testing.expectEqual(@as(?u64, null), try empty.get(""));
+    try expect.equal(@as(?u64, null), try empty.get(""));
     const one = try build(gpa, &.{ .{ .key = "", .value = 7 }, .{ .key = "a", .value = 9 } });
     defer gpa.free(one);
     const f = try fst.Fst.parse(one);
-    try testing.expectEqual(@as(?u64, 7), try f.get(""));
-    try testing.expectEqual(@as(?u64, 9), try f.get("a"));
+    try expect.equal(@as(?u64, 7), try f.get(""));
+    try expect.equal(@as(?u64, 9), try f.get("a"));
 }
 
 test "a walk past its key buffer says so" {
@@ -142,7 +143,7 @@ test "a walk past its key buffer says so" {
     var key: [2]u8 = undefined;
     var frames: [3]fst.Fst.Frame = undefined;
     var walk = try f.walk("", &key, &frames);
-    try testing.expectError(error.KeyTooLong, walk.next());
+    try expect.failure(error.KeyTooLong, walk.next());
 }
 
 /// Any bytes, or a good FST with some bytes changed: refused, or every

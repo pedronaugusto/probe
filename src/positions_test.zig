@@ -8,6 +8,7 @@ const Files = @import("sources_test.zig").Files;
 const varint = @import("encoding/varint.zig");
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const gen = shakedown.gen;
 const io = testing.io;
 const Token = positions.Token;
@@ -78,12 +79,12 @@ fn againstList(files: *Files, case: *shakedown.Case) anyerror!void {
                 0 => {},
                 // Read in part, then passed by the next `document`.
                 1 => for (d[0..gen.intRange(s, usize, 0, d.len)]) |want| {
-                    try testing.expectEqual(want, (try r.next()).?);
+                    try expect.equal(want, (try r.next()).?);
                 },
                 // Read whole.
                 else => {
-                    for (d) |want| try testing.expectEqual(want, (try r.next()).?);
-                    try testing.expectEqual(null, try r.next());
+                    for (d) |want| try expect.equal(want, (try r.next()).?);
+                    try expect.equal(null, try r.next());
                 },
             }
         }
@@ -110,9 +111,9 @@ test "a whole group passed unread moves past its bytes, its bits byte included" 
     try r.enter(0, first.len + second.len);
     try r.document(first.len);
     try r.document(second.len);
-    try testing.expectEqual(Token{ .position = 3 }, (try r.next()).?);
-    try testing.expectEqual(Token{ .position = 9 }, (try r.next()).?);
-    try testing.expectEqual(null, try r.next());
+    try expect.equal(Token{ .position = 3 }, (try r.next()).?);
+    try expect.equal(Token{ .position = 9 }, (try r.next()).?);
+    try expect.equal(null, try r.next());
 }
 
 /// Reads every block and document of `r` as `freqs` say, giving up at the
@@ -211,6 +212,6 @@ test "chunk lengths that end before their length says are refused" {
                 r.skip() catch |err| break :blk err;
             }
         };
-        if (refused) try testing.expectError(error.Corrupt, read) else try read;
+        if (refused) try expect.failure(error.Corrupt, read) else try read;
     }
 }

@@ -13,6 +13,7 @@ const Reader = @import("Reader.zig");
 const segment = @import("segment.zig");
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const gen = shakedown.gen;
 const io = testing.io;
 const Tree = query.Tree;
@@ -120,9 +121,9 @@ test "each form of the language reads as its tree" {
 
 fn expectFails(text: []const u8, err: parse.Error, offset: usize, problem: parse.Problem) !void {
     var d: parse.Diagnostic = .{};
-    try testing.expectError(err, read(text, .{ .diagnostic = &d, .limits = .{ .clauses = 8, .depth = 4 } }));
-    try testing.expectEqual(offset, d.offset);
-    try testing.expectEqual(problem, d.problem);
+    try expect.failure(err, read(text, .{ .diagnostic = &d, .limits = .{ .clauses = 8, .depth = 4 } }));
+    try expect.equal(offset, d.offset);
+    try expect.equal(problem, d.problem);
 }
 
 test "a query that does not read says where and why" {
@@ -301,6 +302,6 @@ test "a query's words meet the indexed text through the same analysis" {
     for (cases) |c| {
         var t = try read(c.text, .{});
         defer t.deinit();
-        try testing.expectEqual(c.count, try query.exec.count(gpa, io, &r, &t.root, .{}));
+        try expect.equal(c.count, try query.exec.count(gpa, io, &r, &t.root, .{}));
     }
 }

@@ -6,6 +6,7 @@ const shakedown = @import("shakedown");
 const terms = @import("segment.zig").terms;
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const gen = shakedown.gen;
 
 const places = 8;
@@ -85,16 +86,16 @@ fn againstModel(_: void, case: *shakedown.Case) anyerror!void {
             continue;
         };
         try testing.expect(m.present[p]);
-        try testing.expectEqual(@as(u64, m.counts[p]), field.terms);
+        try expect.equal(@as(u64, m.counts[p]), field.terms);
         for (m.words[p][0..m.counts[p]], 0..) |t, i| {
-            try testing.expectEqual(addressOf(p, i), (try field.lookup(t)).?);
+            try expect.equal(addressOf(p, i), (try field.lookup(t)).?);
         }
         // A term the field does not hold.
         const other = termOf(s, &probe_buffer);
         const held = for (m.words[p][0..m.counts[p]]) |t| {
             if (std.mem.eql(u8, t, other)) break true;
         } else false;
-        if (!held) try testing.expectEqual(null, try field.lookup(other));
+        if (!held) try expect.equal(null, try field.lookup(other));
     }
 }
 

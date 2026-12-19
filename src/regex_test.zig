@@ -10,6 +10,7 @@ const aegis = @import("aegis");
 const probe = @import("probe.zig");
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const io = testing.io;
 
 const Note = struct {
@@ -62,7 +63,7 @@ fn expectFinds(r: *Index.Reader, text: []const u8, want: []const u64) !void {
     var q = try Index.Query.parse(testing.allocator, .init(text), .{});
     defer q.deinit();
     var buffer: [notes.len]u64 = undefined;
-    testing.expectEqualSlices(u64, want, try found(r, &q, &buffer)) catch |err| {
+    expect.equalSlices(u64, want, try found(r, &q, &buffer)) catch |err| {
         std.debug.print("query {s}\n", .{text});
         return err;
     };
@@ -114,9 +115,9 @@ test "a pattern that does not read, or on a numeric field, is refused where it s
         .{ "n:/1/", .wrong_kind, 2 },
     }) |case| {
         var diagnostic: probe.QueryDiagnostic = .{};
-        try testing.expectError(error.Invalid, Index.Query.parse(testing.allocator, .init(case[0]), .{ .diagnostic = &diagnostic }));
-        try testing.expectEqual(case[1], diagnostic.problem);
-        try testing.expectEqual(case[2], diagnostic.offset);
+        try expect.failure(error.Invalid, Index.Query.parse(testing.allocator, .init(case[0]), .{ .diagnostic = &diagnostic }));
+        try expect.equal(case[1], diagnostic.problem);
+        try expect.equal(case[2], diagnostic.offset);
     }
 }
 
@@ -130,6 +131,6 @@ test "a pattern built in code finds what its text finds" {
     var q = try b.build(try b.@"or"(&.{ try b.regex(.words, "ÉCOLE"), try b.regex(.code, "B-.") }));
     defer q.deinit();
     var buffer: [notes.len]u64 = undefined;
-    try testing.expectEqualSlices(u64, &.{ 1, 3 }, try found(r, &q, &buffer));
-    try testing.expectError(error.Invalid, b.regex(.words, "("));
+    try expect.equalSlices(u64, &.{ 1, 3 }, try found(r, &q, &buffer));
+    try expect.failure(error.Invalid, b.regex(.words, "("));
 }

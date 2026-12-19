@@ -27,6 +27,7 @@ const reference = @import("testing/reference.zig");
 const fuzzing = @import("builtin").fuzz;
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const gen = shakedown.gen;
 const io = testing.io;
 const Node = Tree.Node;
@@ -210,11 +211,11 @@ fn expectHits(r: *const Reader, ref: reference.Snapshot, root: *const Node, top:
     defer gpa.free(got);
     const want = try ref.search(gpa, root, top);
     defer gpa.free(want);
-    try testing.expectEqual(want.len, got.len);
+    try expect.equal(want.len, got.len);
     for (want, got) |a, b| {
-        try testing.expectEqual(a.segment, b.segment);
-        try testing.expectEqual(a.doc, b.doc);
-        try testing.expectEqual(@as(u32, @bitCast(a.score)), @as(u32, @bitCast(b.score)));
+        try expect.equal(a.segment, b.segment);
+        try expect.equal(a.doc, b.doc);
+        try expect.equal(@as(u32, @bitCast(a.score)), @as(u32, @bitCast(b.score)));
         const exact = (try ref.score64(gpa, root, ref.find(b.segment, b.doc))).?;
         try testing.expect(@abs(@as(f64, b.score) - exact) <= 1e-5 * @abs(exact));
     }
@@ -231,11 +232,11 @@ fn expectPage(r: *const Reader, ref: reference.Snapshot, root: *const Node, top:
     const got = try exec.search(gpa, io, r, root, .{ .top = top, .wand = wand, .after = want[k] });
     defer gpa.free(got);
     const rest = want[k + 1 ..];
-    try testing.expectEqual(rest.len, got.len);
+    try expect.equal(rest.len, got.len);
     for (rest, got) |a, b| {
-        try testing.expectEqual(a.segment, b.segment);
-        try testing.expectEqual(a.doc, b.doc);
-        try testing.expectEqual(@as(u32, @bitCast(a.score)), @as(u32, @bitCast(b.score)));
+        try expect.equal(a.segment, b.segment);
+        try expect.equal(a.doc, b.doc);
+        try expect.equal(@as(u32, @bitCast(a.score)), @as(u32, @bitCast(b.score)));
     }
 }
 
@@ -276,7 +277,7 @@ fn expectQueries(arena: std.mem.Allocator, s: *shakedown.Source, r: *const Reade
         const wand = gen.boolean(s);
         _ = try expectHits(r, ref, &root, top, wand);
         try expectPage(r, ref, &root, top, wand, gen.intRange(s, u32, 0, 20));
-        try testing.expectEqual(try ref.count(gpa, &root), try exec.count(gpa, io, r, &root, .{}));
+        try expect.equal(try ref.count(gpa, &root), try exec.count(gpa, io, r, &root, .{}));
     }
 }
 
@@ -385,7 +386,7 @@ fn phraseMatchesReference(_: void, case: *shakedown.Case) anyerror!void {
     const cursors = try arena.alloc(usize, len);
     const got = phrase.frequency(lists, ps, p.slop, cursors);
     const want = try reference.phraseFrequency(gpa, tokens.items, p);
-    try testing.expectEqual(@as(u32, @bitCast(want)), @as(u32, @bitCast(got)));
+    try expect.equal(@as(u32, @bitCast(want)), @as(u32, @bitCast(got)));
 }
 
 test "a phrase's frequency takes each start's shortest match, as trying every chain finds it" {
@@ -396,8 +397,8 @@ test "a phrase counts each exact occurrence once and a looser one by its extra l
     const lists = [_][]const u32{ &.{ 0, 4, 9 }, &.{ 1, 6, 10 } };
     var cursors: [2]usize = undefined;
     // "a b" at 0 and at 9 exactly, at 4 two positions longer.
-    try testing.expectEqual(@as(f32, 2), phrase.frequency(&lists, &.{ 0, 1 }, 0, &cursors));
-    try testing.expectEqual(@as(f32, 2 + 1.0 / 2.0), phrase.frequency(&lists, &.{ 0, 1 }, 1, &cursors));
+    try expect.equal(@as(f32, 2), phrase.frequency(&lists, &.{ 0, 1 }, 0, &cursors));
+    try expect.equal(@as(f32, 2 + 1.0 / 2.0), phrase.frequency(&lists, &.{ 0, 1 }, 1, &cursors));
 }
 
 test "a prefix past the expansions is TooManyTerms before any postings are read" {
@@ -411,23 +412,23 @@ test "a prefix past the expansions is TooManyTerms before any postings are read"
     var r = try Reader.open(gpa, io, tmp.dir, &schema, .{});
     defer r.deinit();
     const root: Node = .{ .prefix = .{ .field = body, .bytes = "p" } };
-    try testing.expectError(error.TooManyTerms, exec.count(gpa, io, &r, &root, .{ .expansions = 3 }));
-    try testing.expectEqual(@as(u64, 1), try exec.count(gpa, io, &r, &root, .{ .expansions = 4 }));
+    try expect.failure(error.TooManyTerms, exec.count(gpa, io, &r, &root, .{ .expansions = 3 }));
+    try expect.equal(@as(u64, 1), try exec.count(gpa, io, &r, &root, .{ .expansions = 4 }));
 }
 
 test "a query outside its schema or limits is refused" {
     const limits: Limits = .{ .clauses = 3, .depth = 2 };
     const ok: Node = .{ .term = .{ .field = body, .bytes = "a" } };
     try Tree.check(&ok, &schema, limits);
-    try testing.expectError(error.Invalid, Tree.check(&.{ .term = .{ .field = n_field, .bytes = "a" } }, &schema, limits));
-    try testing.expectError(error.Invalid, Tree.check(&.{ .term = .{ .field = 9, .bytes = "a" } }, &schema, limits));
-    try testing.expectError(error.Invalid, Tree.check(&.{ .phrase = .{ .field = title, .terms = &.{"a"}, .positions = &.{0} } }, &schema, limits));
-    try testing.expectError(error.Invalid, Tree.check(&.{ .phrase = .{ .field = body, .terms = &.{ "a", "b" }, .positions = &.{ 1, 1 } } }, &schema, limits));
-    try testing.expectError(error.Invalid, Tree.check(&.{ .range = .{ .field = tag, .min = 0, .max = 1 } }, &schema, limits));
-    try testing.expectError(error.Invalid, Tree.check(&.{ .boost = .{ .node = &ok, .by = std.math.nan(f32) } }, &schema, limits));
-    try testing.expectError(error.TooManyClauses, Tree.check(&.{ .@"or" = &.{ ok, ok, ok } }, &schema, limits));
+    try expect.failure(error.Invalid, Tree.check(&.{ .term = .{ .field = n_field, .bytes = "a" } }, &schema, limits));
+    try expect.failure(error.Invalid, Tree.check(&.{ .term = .{ .field = 9, .bytes = "a" } }, &schema, limits));
+    try expect.failure(error.Invalid, Tree.check(&.{ .phrase = .{ .field = title, .terms = &.{"a"}, .positions = &.{0} } }, &schema, limits));
+    try expect.failure(error.Invalid, Tree.check(&.{ .phrase = .{ .field = body, .terms = &.{ "a", "b" }, .positions = &.{ 1, 1 } } }, &schema, limits));
+    try expect.failure(error.Invalid, Tree.check(&.{ .range = .{ .field = tag, .min = 0, .max = 1 } }, &schema, limits));
+    try expect.failure(error.Invalid, Tree.check(&.{ .boost = .{ .node = &ok, .by = std.math.nan(f32) } }, &schema, limits));
+    try expect.failure(error.TooManyClauses, Tree.check(&.{ .@"or" = &.{ ok, ok, ok } }, &schema, limits));
     const inner: Node = .{ .not = &ok };
-    try testing.expectError(error.TooDeep, Tree.check(&.{ .not = &inner }, &schema, limits));
+    try expect.failure(error.TooDeep, Tree.check(&.{ .not = &inner }, &schema, limits));
 }
 
 test "block-max WAND passes a block that cannot beat the best held, and scores the first document past it" {
@@ -454,8 +455,8 @@ test "block-max WAND passes a block that cannot beat the best held, and scores t
     var report: exec.Report = .{};
     const hits = try exec.search(gpa, io, &r, &root, .{ .top = 1, .report = &report });
     defer gpa.free(hits);
-    try testing.expectEqual(@as(usize, 1), hits.len);
-    try testing.expectEqual(@as(u32, 256), hits[0].doc);
+    try expect.equal(@as(usize, 1), hits.len);
+    try expect.equal(@as(u32, 256), hits[0].doc);
     try testing.expect(report.skipped > 0);
     try testing.expect(report.scored < 400);
 }
@@ -553,11 +554,11 @@ test "the block-max conjunction passes a window that cannot beat the best held, 
     var report: exec.Report = .{};
     const hits = try exec.search(gpa, io, &r, &root, .{ .top = 1, .report = &report });
     defer gpa.free(hits);
-    try testing.expectEqual(@as(usize, 1), hits.len);
-    try testing.expectEqual(@as(u32, 256), hits[0].doc);
+    try expect.equal(@as(usize, 1), hits.len);
+    try expect.equal(@as(u32, 256), hits[0].doc);
     const every = try exec.search(gpa, io, &r, &root, .{ .top = 1, .wand = false });
     defer gpa.free(every);
-    try testing.expectEqual(every[0].doc, hits[0].doc);
+    try expect.equal(every[0].doc, hits[0].doc);
     try testing.expect(report.skipped > 0);
     try testing.expect(report.scored < 400);
 }

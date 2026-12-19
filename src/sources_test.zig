@@ -7,6 +7,7 @@ const shakedown = @import("shakedown");
 const source = @import("segment.zig").source;
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const gen = shakedown.gen;
 const io = testing.io;
 const Source = source.Source;
@@ -82,19 +83,19 @@ fn sameBytes(files: *Files, case: *shakedown.Case) anyerror!void {
         const want = memory.bytes(&buffer, at, n);
         const got = file.bytes(buffer[0..window_len], at, n);
         if (want) |w| {
-            try testing.expectEqualSlices(u8, body[@intCast(at)..][0..n], w);
-            try testing.expectEqualSlices(u8, w, try got);
+            try expect.equalSlices(u8, body[@intCast(at)..][0..n], w);
+            try expect.equalSlices(u8, w, try got);
         } else |err| {
-            try testing.expectEqual(error.Corrupt, err);
-            try testing.expectError(error.Corrupt, got);
+            try expect.equal(error.Corrupt, err);
+            try expect.failure(error.Corrupt, got);
         }
         const end = gen.intRange(s, u64, 0, body.len + 2);
         const up_memory = memory.upTo(&buffer, at, n, end);
         const up_file = file.upTo(buffer[0..window_len], at, n, end);
         if (up_memory) |w| {
-            try testing.expectEqual(@min(n, end - at), w.len);
-            try testing.expectEqualSlices(u8, w, try up_file);
-        } else |err| try testing.expectError(err, up_file);
+            try expect.equal(@min(n, end - at), w.len);
+            try expect.equalSlices(u8, w, try up_file);
+        } else |err| try expect.failure(err, up_file);
     }
 }
 
@@ -109,7 +110,7 @@ test "a case's files keep no memory past its close, as the fuzzer checks each in
     defer files.deinit();
     _ = try files.source("0123456789abcdef", true);
     files.close();
-    try testing.expectEqual(0, files.open.capacity);
+    try expect.equal(0, files.open.capacity);
 }
 
 test "a file cut short under an open reader is refused, not read past" {
@@ -119,8 +120,8 @@ test "a file cut short under an open reader is refused, not read past" {
     const s = try files.source(bytes, true);
     try files.tmp.dir.writeFile(io, .{ .sub_path = "0", .data = bytes[0..4] });
     var out: [8]u8 = undefined;
-    try testing.expectError(error.Corrupt, s.read(io, 2, &out));
+    try expect.failure(error.Corrupt, s.read(io, 2, &out));
     var buffer: [8]u8 = undefined;
     var w: Window = .init(s, io);
-    try testing.expectError(error.Corrupt, w.bytes(&buffer, 0, 8));
+    try expect.failure(error.Corrupt, w.bytes(&buffer, 0, 8));
 }

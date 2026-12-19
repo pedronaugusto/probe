@@ -7,6 +7,7 @@ const shakedown = @import("shakedown");
 const Manifest = @import("Manifest.zig");
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const gen = shakedown.gen;
 
 const schema = [_]Manifest.Field{
@@ -50,16 +51,16 @@ fn written(gpa: std.mem.Allocator, m: Manifest) ![]u8 {
 }
 
 fn expectSame(want: Manifest, got: Manifest) !void {
-    try testing.expectEqual(want.format, got.format);
-    try testing.expectEqual(want.generation, got.generation);
-    try testing.expectEqual(want.next_segment, got.next_segment);
-    try testing.expectEqual(want.term_bytes, got.term_bytes);
-    try testing.expectEqual(want.fields.len, got.fields.len);
+    try expect.equal(want.format, got.format);
+    try expect.equal(want.generation, got.generation);
+    try expect.equal(want.next_segment, got.next_segment);
+    try expect.equal(want.term_bytes, got.term_bytes);
+    try expect.equal(want.fields.len, got.fields.len);
     for (want.fields, got.fields) |w, g| {
         try testing.expectEqualStrings(w.name, g.name);
-        try testing.expectEqual(Manifest.Field{ .name = "", .kind = w.kind, .positions = w.positions, .offsets = w.offsets, .analysis = w.analysis, .stored = w.stored }, Manifest.Field{ .name = "", .kind = g.kind, .positions = g.positions, .offsets = g.offsets, .analysis = g.analysis, .stored = g.stored });
+        try expect.equal(Manifest.Field{ .name = "", .kind = w.kind, .positions = w.positions, .offsets = w.offsets, .analysis = w.analysis, .stored = w.stored }, Manifest.Field{ .name = "", .kind = g.kind, .positions = g.positions, .offsets = g.offsets, .analysis = g.analysis, .stored = g.stored });
     }
-    try testing.expectEqualSlices(Manifest.Segment, want.segments, got.segments);
+    try expect.equalSlices(Manifest.Segment, want.segments, got.segments);
 }
 
 fn roundTrip(_: void, case: *shakedown.Case) anyerror!void {
@@ -157,7 +158,7 @@ fn breaks(_: void, case: *shakedown.Case) anyerror!void {
     defer testing.allocator.free(bytes);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    try testing.expectError(want, Manifest.parse(arena.allocator(), .init(bytes), expected));
+    try expect.failure(want, Manifest.parse(arena.allocator(), .init(bytes), expected));
     if (want == error.SchemaMismatch) try expectMismatch(mismatch, m, expected);
 }
 
@@ -171,17 +172,17 @@ fn expectMismatch(got: Manifest.Mismatch, recorded: Manifest, asked: Manifest.Ex
         if (r == null and a == null) break;
         if (r != null and a != null and std.mem.eql(u8, r.?.name, a.?.name) and std.meta.eql(withoutName(r.?), withoutName(a.?))) continue;
         const f = got.what.field;
-        try testing.expectEqual(place, f.place);
-        try testing.expectEqual(r == null, f.recorded == null);
-        try testing.expectEqual(a == null, f.asked == null);
+        try expect.equal(place, f.place);
+        try expect.equal(r == null, f.recorded == null);
+        try expect.equal(a == null, f.asked == null);
         if (r) |field| {
             try testing.expectEqualStrings(field.name, f.recorded.?.name);
-            try testing.expectEqual(withoutName(field), withoutName(f.recorded.?));
+            try expect.equal(withoutName(field), withoutName(f.recorded.?));
         }
         if (a) |field| try testing.expectEqualStrings(field.name, f.asked.?.name);
         return;
     }
-    try testing.expectEqual(Manifest.Mismatch.What{ .term_bytes = .{ .recorded = recorded.term_bytes, .asked = asked.term_bytes } }, got.what);
+    try expect.equal(Manifest.Mismatch.What{ .term_bytes = .{ .recorded = recorded.term_bytes, .asked = asked.term_bytes } }, got.what);
 }
 
 fn withoutName(f: Manifest.Field) Manifest.Field {
@@ -240,7 +241,7 @@ fn names(_: void, case: *shakedown.Case) anyerror!void {
     const s = case.source;
     var buffer: [Manifest.name_bytes]u8 = undefined;
     const generation = gen.int(s, u64);
-    try testing.expectEqual(generation, Manifest.generationOf(Manifest.name(&buffer, generation)).?);
+    try expect.equal(generation, Manifest.generationOf(Manifest.name(&buffer, generation)).?);
     // Any entry that reads as a generation is that generation's name exactly.
     var entry: [Manifest.name_bytes + 2]u8 = undefined;
     const len = gen.intRange(s, usize, Manifest.name_bytes - 1, entry.len);

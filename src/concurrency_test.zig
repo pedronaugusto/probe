@@ -17,6 +17,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const Io = std.Io;
 const shakedown = @import("shakedown");
 const seam = @import("airlock.testing");
@@ -142,10 +143,10 @@ fn run(io: Io, scenario: Scenario) !void {
         try expectCommit(&r, hooked, scenario);
         var newest = try r.reopen(hooked);
         defer newest.deinit();
-        try testing.expectEqual(last, newest.generation);
+        try expect.equal(last, newest.generation);
         try expectCommit(&newest, hooked, scenario);
     }
-    try testing.expectEqual(@as(u64, 1), before.generation);
+    try expect.equal(@as(u64, 1), before.generation);
     try expectCommit(&before, hooked, scenario);
 }
 
@@ -233,7 +234,7 @@ fn runSearch(io: Io, scenario: Scenario) !void {
     // commit scenario document 2 with it.
     var newest = try before.reopen(hooked);
     defer newest.deinit();
-    try testing.expectEqual(@as(u64, if (scenario == .merge) 1 else 0), try exec.count(gpa(), hooked, &newest, &searched_for, .{}));
+    try expect.equal(@as(u64, if (scenario == .merge) 1 else 0), try exec.count(gpa(), hooked, &newest, &searched_for, .{}));
 }
 
 /// A proof: what the writer does, and whether a reader opens or a snapshot

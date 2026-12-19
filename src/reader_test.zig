@@ -10,6 +10,7 @@ const Schema = @import("Schema.zig");
 const segment = @import("segment.zig");
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const io = testing.io;
 
 const schema = [_]Schema.Field{
@@ -52,7 +53,7 @@ pub fn expectHolds(r: *const Reader, want: []const Doc) !void {
     var got: std.ArrayList(Doc) = .empty;
     defer got.deinit(gpa);
     try holds(r, io, gpa, &got);
-    try testing.expectEqualSlices(Doc, sorted, got.items);
+    try expect.equalSlices(Doc, sorted, got.items);
 }
 
 fn add(w: *Writer, id: u64, serial: u32) !void {
@@ -64,12 +65,12 @@ fn add(w: *Writer, id: u64, serial: u32) !void {
 test "a directory with no commit has no snapshot" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    try testing.expectError(error.NotFound, Reader.open(testing.allocator, io, tmp.dir, &schema, .{}));
+    try expect.failure(error.NotFound, Reader.open(testing.allocator, io, tmp.dir, &schema, .{}));
     var w: Writer = try .open(testing.allocator, io, tmp.dir, &schema, .{});
     defer w.deinit(io);
     try add(&w, 1, 0);
     try w.refresh(io);
-    try testing.expectError(error.NotFound, Reader.open(testing.allocator, io, tmp.dir, &schema, .{}));
+    try expect.failure(error.NotFound, Reader.open(testing.allocator, io, tmp.dir, &schema, .{}));
     // The writer's own snapshot holds what it closed.
     var r = try w.reader();
     defer r.deinit();
@@ -86,7 +87,7 @@ test "a manifest whose segment file stays gone is read again, then Busy" {
     var name_buffer: [segment.files.max_name_bytes]u8 = undefined;
     try tmp.dir.deleteFile(io, segment.files.name(&name_buffer, 0, .segment, 0));
     for ([_]u8{ 0, 1, 8 }) |retries| {
-        try testing.expectError(error.Busy, Reader.open(testing.allocator, io, tmp.dir, &schema, .{ .retries = retries }));
+        try expect.failure(error.Busy, Reader.open(testing.allocator, io, tmp.dir, &schema, .{ .retries = retries }));
     }
 }
 
@@ -104,18 +105,18 @@ test "a reopen holds again the segments it shares, and reads the deletions that 
     _ = try w.commit(io);
     var second = try first.reopen(io);
     defer second.deinit();
-    try testing.expectEqual(@as(usize, 2), second.segments.len);
-    try testing.expectEqual(first.segments[0].held.aegis_block, second.segments[0].held.aegis_block);
+    try expect.equal(@as(usize, 2), second.segments.len);
+    try expect.equal(first.segments[0].held.aegis_block, second.segments[0].held.aegis_block);
     try w.delete(1);
     _ = try w.commit(io);
     var third = try second.reopen(io);
     defer third.deinit();
-    try testing.expectEqual(second.segments[0].held.aegis_block, third.segments[0].held.aegis_block);
-    try testing.expectEqual(second.segments[1].held.aegis_block, third.segments[1].held.aegis_block);
+    try expect.equal(second.segments[0].held.aegis_block, third.segments[0].held.aegis_block);
+    try expect.equal(second.segments[1].held.aegis_block, third.segments[1].held.aegis_block);
     try expectHolds(&first, &.{ .{ .id = 1, .serial = 0 }, .{ .id = 2, .serial = 1 } });
     try expectHolds(&second, &.{ .{ .id = 1, .serial = 0 }, .{ .id = 2, .serial = 1 }, .{ .id = 3, .serial = 2 } });
     try expectHolds(&third, &.{ .{ .id = 2, .serial = 1 }, .{ .id = 3, .serial = 2 } });
-    try testing.expectEqual(first.generation + 2, third.generation);
+    try expect.equal(first.generation + 2, third.generation);
 }
 
 test "a snapshot reads its documents after the writer removed their files" {
@@ -137,7 +138,7 @@ test "a snapshot reads its documents after the writer removed their files" {
     try add(&w, 1000, 1000);
     _ = try w.commit(io);
     var name_buffer: [segment.files.max_name_bytes]u8 = undefined;
-    try testing.expectError(error.FileNotFound, tmp.dir.access(io, segment.files.name(&name_buffer, 0, .segment, 0), .{}));
+    try expect.failure(error.FileNotFound, tmp.dir.access(io, segment.files.name(&name_buffer, 0, .segment, 0), .{}));
     try expectHolds(&r, &want);
     var newest = try r.reopen(io);
     defer newest.deinit();

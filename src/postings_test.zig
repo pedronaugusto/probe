@@ -8,6 +8,7 @@ const Files = @import("sources_test.zig").Files;
 const varint = @import("encoding/varint.zig");
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const gen = shakedown.gen;
 const io = testing.io;
 const Posting = postings.Posting;
@@ -101,14 +102,14 @@ fn againstList(files: *Files, case: *shakedown.Case) anyerror!void {
 
     // Read whole, with each block's impacts.
     var r = try postings.Reader.init(source, io, 4, m.docs);
-    try testing.expectEqual(@as(u32, @intCast(m.list.len)), r.docFreq());
+    try expect.equal(@as(u32, @intCast(m.list.len)), r.docFreq());
     var block_start: usize = 0;
     for (m.list, 0..) |want, i| {
         const got = (try r.next()) orelse return error.TestExpectedEqual;
-        try testing.expectEqual(want, got);
+        try expect.equal(want, got);
         if (i % 128 == 0) block_start = i;
         const block = m.list[block_start..@min(block_start + 128, m.list.len)];
-        try testing.expectEqual(block[block.len - 1].doc, r.blockLast());
+        try expect.equal(block[block.len - 1].doc, r.blockLast());
         const impacts = r.impacts();
         try testing.expect(impacts.len >= 1 and impacts.len <= postings.max_impacts);
         // Every posting of the block is bounded by an impact.
@@ -121,16 +122,16 @@ fn againstList(files: *Files, case: *shakedown.Case) anyerror!void {
             var expected_buffer: [128]Impact = undefined;
             const expected = competitive(m, block, &expected_buffer);
             if (expected.len <= postings.max_impacts) {
-                try testing.expectEqualSlices(Impact, expected, impacts);
+                try expect.equalSlices(Impact, expected, impacts);
             } else {
                 var top: Impact = .{ .freq = 0, .length = std.math.maxInt(u32) };
                 for (expected) |e| top = .{ .freq = @max(top.freq, e.freq), .length = @min(top.length, e.length) };
-                try testing.expectEqualSlices(Impact, &.{top}, impacts);
+                try expect.equalSlices(Impact, &.{top}, impacts);
             }
         }
     }
-    try testing.expectEqual(null, try r.next());
-    try testing.expectEqual(null, try r.next());
+    try expect.equal(null, try r.next());
+    try expect.equal(null, try r.next());
 
     // Advanced to rising targets, with a next between some: always the first
     // posting at or past the target from where the reader stands.
@@ -142,10 +143,10 @@ fn againstList(files: *Files, case: *shakedown.Case) anyerror!void {
         if (gen.intRange(s, u8, 0, 3) == 0) {
             const got = try a.next();
             if (at == m.list.len) {
-                try testing.expectEqual(null, got);
+                try expect.equal(null, got);
                 break;
             }
-            try testing.expectEqual(m.list[at], got.?);
+            try expect.equal(m.list[at], got.?);
             at += 1;
             target = @max(target, m.list[at - 1].doc);
             continue;
@@ -153,10 +154,10 @@ fn againstList(files: *Files, case: *shakedown.Case) anyerror!void {
         while (at < m.list.len and m.list[at].doc < target) at += 1;
         const got = try a.advance(target);
         if (at == m.list.len) {
-            try testing.expectEqual(null, got);
+            try expect.equal(null, got);
             break;
         }
-        try testing.expectEqual(m.list[at], got.?);
+        try expect.equal(m.list[at], got.?);
         at += 1;
     }
 }
@@ -182,7 +183,7 @@ fn impactsOf(list: []const Posting, lengths: []const u32, docs: u32, out: *[post
 test "the pair of the highest frequency is kept whatever its length, the longest there is included" {
     const max = std.math.maxInt(u32);
     var out: [postings.max_impacts]Impact = undefined;
-    try testing.expectEqualSlices(Impact, &.{ .{ .freq = 1, .length = 3 }, .{ .freq = 5, .length = max } }, try impactsOf(&.{ .{ .doc = 0, .freq = 5 }, .{ .doc = 1, .freq = 1 } }, &.{ max, 3 }, 2, &out));
+    try expect.equalSlices(Impact, &.{ .{ .freq = 1, .length = 3 }, .{ .freq = 5, .length = max } }, try impactsOf(&.{ .{ .doc = 0, .freq = 5 }, .{ .doc = 1, .freq = 1 } }, &.{ max, 3 }, 2, &out));
 }
 
 test "past eight competitive pairs a block keeps one: its highest frequency and shortest length" {
@@ -193,9 +194,9 @@ test "past eight competitive pairs a block keeps one: its highest frequency and 
         l.* = @intCast(i + 1);
     }
     var out: [postings.max_impacts]Impact = undefined;
-    try testing.expectEqualSlices(Impact, &.{.{ .freq = 9, .length = 1 }}, try impactsOf(&list, &lengths, 9, &out));
+    try expect.equalSlices(Impact, &.{.{ .freq = 9, .length = 1 }}, try impactsOf(&list, &lengths, 9, &out));
     // Eight are kept as they are.
-    try testing.expectEqual(@as(usize, 8), (try impactsOf(list[0..8], lengths[0..8], 8, &out)).len);
+    try expect.equal(@as(usize, 8), (try impactsOf(list[0..8], lengths[0..8], 8, &out)).len);
 }
 
 /// Every posting read from `r` lies in the segment and rises.
@@ -281,5 +282,5 @@ test "skip entries that end before their length says are refused" {
     const read: anyerror!void = while (p.next()) |posting| {
         if (posting == null) break;
     } else |err| err;
-    try testing.expectError(error.Corrupt, read);
+    try expect.failure(error.Corrupt, read);
 }

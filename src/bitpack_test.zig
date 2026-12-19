@@ -6,6 +6,7 @@ const shakedown = @import("shakedown");
 const bitpack = @import("probe.zig").bitpack;
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const gen = shakedown.gen;
 const block_len = bitpack.block_len;
 
@@ -29,10 +30,10 @@ fn roundTrip(_: void, case: *shakedown.Case) anyerror!void {
     var out: [bitpack.max_block_bytes]u8 = @splat(0xAA);
     bitpack.pack(&block, bits, &out);
     // Nothing past the block's bytes is written.
-    for (out[bitpack.packedBytes(bits)..]) |byte| try testing.expectEqual(@as(u8, 0xAA), byte);
+    for (out[bitpack.packedBytes(bits)..]) |byte| try expect.equal(@as(u8, 0xAA), byte);
     var back: [block_len]u32 = undefined;
     bitpack.unpack(out[0..bitpack.packedBytes(bits)], bits, &back);
-    try testing.expectEqualSlices(u32, &block, &back);
+    try expect.equalSlices(u32, &block, &back);
 }
 
 test "any block packed to any width it fits unpacks to itself, in exactly bits * 16 bytes" {
@@ -44,7 +45,7 @@ test "a block packed to 32 bits is its integers in order, little endian" {
     for (&block, 0..) |*v, i| v.* = @as(u32, @intCast(i)) *% 0x9E3779B9;
     var out: [bitpack.max_block_bytes]u8 = undefined;
     bitpack.pack(&block, 32, &out);
-    for (block, 0..) |v, i| try testing.expectEqual(v, std.mem.readInt(u32, out[i * 4 ..][0..4], .little));
+    for (block, 0..) |v, i| try expect.equal(v, std.mem.readInt(u32, out[i * 4 ..][0..4], .little));
 }
 
 test "a block packed to one bit puts integer i in lane i % 4, each lane's bits lowest first" {
@@ -55,18 +56,18 @@ test "a block packed to one bit puts integer i in lane i % 4, each lane's bits l
     var out: [bitpack.max_block_bytes]u8 = undefined;
     bitpack.pack(&block, 1, &out);
     // One word a lane: lane 0's has bit 0, lane 1's bit 31.
-    try testing.expectEqual(@as(u32, 1), std.mem.readInt(u32, out[0..4], .little));
-    try testing.expectEqual(@as(u32, 1 << 31), std.mem.readInt(u32, out[4..8], .little));
-    try testing.expectEqual(@as(u32, 0), std.mem.readInt(u32, out[8..12], .little));
-    try testing.expectEqual(@as(u32, 0), std.mem.readInt(u32, out[12..16], .little));
+    try expect.equal(@as(u32, 1), std.mem.readInt(u32, out[0..4], .little));
+    try expect.equal(@as(u32, 1 << 31), std.mem.readInt(u32, out[4..8], .little));
+    try expect.equal(@as(u32, 0), std.mem.readInt(u32, out[8..12], .little));
+    try expect.equal(@as(u32, 0), std.mem.readInt(u32, out[12..16], .little));
 }
 
 test "a block of zeros packs to no bytes and unpacks from none" {
     const block: [block_len]u32 = @splat(0);
-    try testing.expectEqual(@as(bitpack.Bits, 0), bitpack.bitsFor(&block));
+    try expect.equal(@as(bitpack.Bits, 0), bitpack.bitsFor(&block));
     var back: [block_len]u32 = @splat(7);
     bitpack.unpack(&.{}, 0, &back);
-    try testing.expectEqualSlices(u32, &block, &back);
+    try expect.equalSlices(u32, &block, &back);
 }
 
 fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
@@ -80,7 +81,7 @@ fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
     // And packing what came out gives the bytes back.
     var again: [bitpack.max_block_bytes]u8 = undefined;
     bitpack.pack(&block, bits, &again);
-    try testing.expectEqualSlices(u8, bytes[0..bitpack.packedBytes(bits)], again[0..bitpack.packedBytes(bits)]);
+    try expect.equalSlices(u8, bytes[0..bitpack.packedBytes(bits)], again[0..bitpack.packedBytes(bits)]);
 }
 
 test "fuzz: any bytes unpack to a block within their width, which packs back to them" {
@@ -105,7 +106,7 @@ fn gapsBack(_: void, case: *shakedown.Case) anyerror!void {
     bitpack.gaps(docs[0..len], after, stored[0..len]);
     var back: [block_len]u32 = undefined;
     try bitpack.ungap(stored[0..len], after, back[0..len]);
-    try testing.expectEqualSlices(u32, docs[0..len], back[0..len]);
+    try expect.equalSlices(u32, docs[0..len], back[0..len]);
 }
 
 test "doc ids come back from their gaps" {
@@ -117,11 +118,11 @@ test "consecutive doc ids are gaps of zero, which pack to no bits" {
     for (&docs, 0..) |*d, i| d.* = @intCast(1000 + i);
     var stored: [block_len]u32 = undefined;
     bitpack.gaps(&docs, 999, &stored);
-    try testing.expectEqual(@as(bitpack.Bits, 0), bitpack.bitsFor(&stored));
+    try expect.equal(@as(bitpack.Bits, 0), bitpack.bitsFor(&stored));
 }
 
 test "gaps that pass the largest doc id are refused" {
     var out: [2]u32 = undefined;
-    try testing.expectError(error.Overflow, bitpack.ungap(&.{ 5, std.math.maxInt(u32) }, null, &out));
-    try testing.expectError(error.Overflow, bitpack.ungap(&.{std.math.maxInt(u32) - 1}, std.math.maxInt(u32) - 1, out[0..1]));
+    try expect.failure(error.Overflow, bitpack.ungap(&.{ 5, std.math.maxInt(u32) }, null, &out));
+    try expect.failure(error.Overflow, bitpack.ungap(&.{std.math.maxInt(u32) - 1}, std.math.maxInt(u32) - 1, out[0..1]));
 }

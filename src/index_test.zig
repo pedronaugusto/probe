@@ -8,6 +8,7 @@ const aegis = @import("aegis");
 const probe = @import("probe.zig");
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const io = testing.io;
 
 const Entry = struct {
@@ -78,14 +79,14 @@ test "a program adds, commits, searches and reads back its documents typed" {
     defer hits.deinit();
     var buffer: [8]u64 = undefined;
     // Exact in 3, one position longer in 2.
-    try testing.expectEqualSlices(u64, &.{ 3, 2 }, seqs(hits.hits, &buffer));
-    try testing.expectEqual(probe.Total{ .value = 2, .relation = .exact }, hits.total);
+    try expect.equalSlices(u64, &.{ 3, 2 }, seqs(hits.hits, &buffer));
+    try expect.equal(probe.Total{ .value = 2, .relation = .exact }, hits.total);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const s: Index.Stored = try r.stored(io, hits.hits[0], arena.allocator());
     try testing.expectEqualStrings("ERR", s.level);
     try testing.expectEqualStrings("merge of the segment failed", s.message);
-    try testing.expectEqual(@as(i64, 0), s.at);
+    try expect.equal(@as(i64, 0), s.at);
     // Only the stored fields: `seq` and `note` are not among them.
     try testing.expect(!@hasField(Index.Stored, "note") and !@hasField(Index.Stored, "seq"));
 }
@@ -108,8 +109,8 @@ test "a query built in code finds what its text finds" {
     defer built.deinit();
     var text = try parsed("message:parseSpan -level:WARN at:[-15 TO *]");
     defer text.deinit();
-    try testing.expectEqual(@as(u64, 1), try r.count(io, &built));
-    try testing.expectEqual(try r.count(io, &text), try r.count(io, &built));
+    try expect.equal(@as(u64, 1), try r.count(io, &built));
+    try expect.equal(try r.count(io, &text), try r.count(io, &built));
 }
 
 test "hits sort by a numeric field and page by cursor, the pages the whole list" {
@@ -125,7 +126,7 @@ test "hits sort by a numeric field and page by cursor, the pages the whole list"
     var whole = try r.search(io, &q, .{ .top = .literal(10), .sort = sort });
     defer whole.deinit();
     var buffer: [8]u64 = undefined;
-    try testing.expectEqualSlices(u64, &.{ 5, 4, 3, 2, 1 }, seqs(whole.hits, &buffer));
+    try expect.equalSlices(u64, &.{ 5, 4, 3, 2, 1 }, seqs(whole.hits, &buffer));
     var paged: std.ArrayList(u64) = .empty;
     defer paged.deinit(testing.allocator);
     var after: ?Index.Cursor = null;
@@ -135,7 +136,7 @@ test "hits sort by a numeric field and page by cursor, the pages the whole list"
         for (page.hits) |h| try paged.append(testing.allocator, h.id.raw());
         after = page.next orelse break;
     }
-    try testing.expectEqualSlices(u64, &.{ 5, 4, 3, 2, 1 }, paged.items);
+    try expect.equalSlices(u64, &.{ 5, 4, 3, 2, 1 }, paged.items);
     // By score, the pages are the best hits in order too.
     var words = try parsed("segment OR merge OR failed");
     defer words.deinit();
@@ -149,7 +150,7 @@ test "hits sort by a numeric field and page by cursor, the pages the whole list"
         for (page.hits) |h| try paged.append(testing.allocator, h.id.raw());
         after = page.next orelse break;
     }
-    try testing.expectEqualSlices(u64, seqs(best.hits, &buffer), paged.items);
+    try expect.equalSlices(u64, seqs(best.hits, &buffer), paged.items);
 }
 
 test "a total is exact up to the threshold and at least it past" {
@@ -166,11 +167,11 @@ test "a total is exact up to the threshold and at least it past" {
     defer q.deinit();
     var capped = try r.search(io, &q, .{ .top = .literal(3), .count_up_to = 100 });
     defer capped.deinit();
-    try testing.expectEqual(probe.Total{ .value = 100, .relation = .at_least }, capped.total);
+    try expect.equal(probe.Total{ .value = 100, .relation = .at_least }, capped.total);
     var exact = try r.search(io, &q, .{ .top = .literal(3), .count_up_to = std.math.maxInt(u64) });
     defer exact.deinit();
-    try testing.expectEqual(probe.Total{ .value = 300, .relation = .exact }, exact.total);
-    try testing.expectEqual(@as(u64, 300), try r.count(io, &q));
+    try expect.equal(probe.Total{ .value = 300, .relation = .exact }, exact.total);
+    try expect.equal(@as(u64, 300), try r.count(io, &q));
 }
 
 test "a hit is read only by the snapshot it came from" {
@@ -190,8 +191,8 @@ test "a hit is read only by the snapshot it came from" {
     defer new.deinit();
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    try testing.expectError(error.StaleHit, new.stored(io, hits.hits[0], arena.allocator()));
-    try testing.expectError(error.StaleHit, new.search(io, &q, .{ .after = hits.next orelse Index.Cursor{ .segment = hits.hits[0].segment, .last = .{ .segment = 0, .doc = 0, .score = 0 } } }));
+    try expect.failure(error.StaleHit, new.stored(io, hits.hits[0], arena.allocator()));
+    try expect.failure(error.StaleHit, new.search(io, &q, .{ .after = hits.next orelse Index.Cursor{ .segment = hits.hits[0].segment, .last = .{ .segment = 0, .doc = 0, .score = 0 } } }));
     _ = try old.stored(io, hits.hits[0], arena.allocator());
 }
 
@@ -207,10 +208,10 @@ test "an index that does not open says why, and on which file" {
     {
         const w = try filled(tmp.dir);
         defer w.deinit(io);
-        try testing.expectError(error.Locked, Index.openWriter(testing.allocator, io, tmp.dir, .{}));
+        try expect.failure(error.Locked, Index.openWriter(testing.allocator, io, tmp.dir, .{}));
     }
     var d: probe.OpenDiagnostic = .{};
-    try testing.expectError(error.SchemaMismatch, probe.Index(Other).openReader(testing.allocator, io, tmp.dir, .{ .diagnostic = &d }));
+    try expect.failure(error.SchemaMismatch, probe.Index(Other).openReader(testing.allocator, io, tmp.dir, .{ .diagnostic = &d }));
     try testing.expectEqualStrings("at", d.mismatch.what.field.recorded.?.name);
     // A segment file cut short: refused, and named.
     var it = tmp.dir.iterate();
@@ -222,7 +223,7 @@ test "an index that does not open says why, and on which file" {
     try file.setLength(io, 40);
     file.close(io);
     d = .{};
-    try testing.expectError(error.Corrupt, Index.openReader(testing.allocator, io, tmp.dir, .{ .diagnostic = &d }));
+    try expect.failure(error.Corrupt, Index.openReader(testing.allocator, io, tmp.dir, .{ .diagnostic = &d }));
     try testing.expectEqualStrings(name, d.file().?);
 }
 
@@ -231,7 +232,7 @@ test "a document whose text passes the limit is refused before it is analyzed" {
     defer tmp.cleanup();
     const w = try Index.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none, .limits = .{ .document_bytes = 8 } });
     defer w.deinit(io);
-    try testing.expectError(error.FieldTooLong, w.add(io, entry(1, 0, "ERR", "too long a message")));
+    try expect.failure(error.FieldTooLong, w.add(io, entry(1, 0, "ERR", "too long a message")));
     try w.add(io, entry(2, 0, "ERR", "short"));
 }
 
@@ -263,9 +264,9 @@ test "an aegis instant is a numeric field: ranged in its own type, sorted by, re
     defer hits.deinit();
     var buffer: [4]u64 = undefined;
     for (hits.hits, buffer[0..hits.hits.len]) |h, *o| o.* = h.id.raw();
-    try testing.expectEqualSlices(u64, &.{ 4, 3, 1 }, buffer[0..hits.hits.len]);
+    try expect.equalSlices(u64, &.{ 4, 3, 1 }, buffer[0..hits.hits.len]);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const stored = try r.stored(io, hits.hits[0], arena.allocator());
-    try testing.expectEqual(@as(i64, -1), stored.at.raw());
+    try expect.equal(@as(i64, -1), stored.at.raw());
 }

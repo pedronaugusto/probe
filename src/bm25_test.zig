@@ -7,6 +7,7 @@ const shakedown = @import("shakedown");
 const bm25 = @import("bm25.zig");
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const gen = shakedown.gen;
 
 /// The most units in the last place `ln` is from the platform's `log`.
@@ -40,7 +41,7 @@ test "ln is within two units in the last place of the platform's log over every 
 }
 
 test "ln at the edges of its range: 1, just above it, a power of two, and 2^64" {
-    try testing.expectEqual(@as(f64, 0), bm25.ln(1));
+    try expect.equal(@as(f64, 0), bm25.ln(1));
     for ([_]f64{ std.math.nextAfter(f64, 1, 2), 1 + 0x1p-30, 2, std.math.sqrt2, 0x1p64 }) |x| {
         try testing.expect(ulpsApart(bm25.ln(x), @log(x)) <= max_ulps);
     }
@@ -55,10 +56,10 @@ test "idfs and averages rounded to f32 are these bits on every target" {
         .{ .docs = 8_841_823, .df = 12_345, .bits = 0x40d25ddb },
         .{ .docs = 1 << 40, .df = 3, .bits = 0x41d3c8f5 },
     };
-    for (cases) |c| try testing.expectEqual(c.bits, @as(u32, @bitCast(bm25.idf(c.docs, c.df))));
+    for (cases) |c| try expect.equal(c.bits, @as(u32, @bitCast(bm25.idf(c.docs, c.df))));
     const averages = [_]struct { docs: u64, total: u64, bits: u32 }{
         .{ .docs = 3, .total = 10, .bits = 0x40555555 },
         .{ .docs = 8_841_823, .total = 487_345_123, .bits = 0x425c7902 },
     };
-    for (averages) |a| try testing.expectEqual(a.bits, @as(u32, @bitCast(bm25.average(a.docs, a.total))));
+    for (averages) |a| try expect.equal(a.bits, @as(u32, @bitCast(bm25.average(a.docs, a.total))));
 }

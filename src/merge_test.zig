@@ -13,6 +13,7 @@ const bitmap = @import("encoding.zig").bitmap;
 const segment = @import("segment.zig");
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const gen = shakedown.gen;
 const io = testing.io;
 const files = segment.files;
@@ -148,8 +149,8 @@ fn asBuilt(_: void, case: *shakedown.Case) anyerror!void {
     var got: std.Io.Writer.Allocating = .init(gpa);
     defer got.deinit();
     const docs = try merge.merge(gpa, io, &schema, 255, inputs[0..sources], &got.writer, 99, null);
-    try testing.expectEqual(live.items.len, docs);
-    try testing.expectEqualSlices(u8, want.items, got.written());
+    try expect.equal(live.items.len, docs);
+    try expect.equalSlices(u8, want.items, got.written());
 }
 
 test "segments merged are the segment built from their live documents, byte for byte" {
@@ -197,7 +198,7 @@ fn flipped(_: void, case: *shakedown.Case) anyerror!void {
         }
         held[i] = Held.open(tmp.dir, file.items, 7 + i, @intCast(n), true) catch |err| {
             // A stored block's table is read whole when the store opens.
-            try testing.expectEqual(error.Corrupt, err);
+            try expect.equal(error.Corrupt, err);
             try testing.expect(section == .store);
             return;
         };
@@ -207,9 +208,9 @@ fn flipped(_: void, case: *shakedown.Case) anyerror!void {
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
     var diagnostic: merge.Diagnostic = .{};
-    try testing.expectError(error.Corrupt, merge.merge(gpa, io, &schema, 255, &inputs, &out.writer, 9, &diagnostic));
-    try testing.expectEqual(@as(u64, 7 + damaged), diagnostic.segment);
-    try testing.expectEqual(@as(files.Section, switch (section) {
+    try expect.failure(error.Corrupt, merge.merge(gpa, io, &schema, 255, &inputs, &out.writer, 9, &diagnostic));
+    try expect.equal(@as(u64, 7 + damaged), diagnostic.segment);
+    try expect.equal(@as(files.Section, switch (section) {
         .postings => .postings,
         .store => .store,
     }), diagnostic.section);
@@ -304,7 +305,7 @@ test "the policy merges the lowest scored run, skipping a segment too large to j
     const p: merge.Policy = .{ .max_merged_bytes = 1000, .segments_per_tier = 2, .max_merge_at_once = 2, .floor_bytes = 10, .deletes_pct_allowed = 20 };
     var out: [8]usize = undefined;
     // Five of one size: more than the tiers allow; the two equal merge.
-    try testing.expectEqualSlices(usize, &.{ 0, 1 }, p.choose(&.{
+    try expect.equalSlices(usize, &.{ 0, 1 }, p.choose(&.{
         .{ .bytes = 100, .docs = 10, .deleted = 0 },
         .{ .bytes = 100, .docs = 10, .deleted = 0 },
         .{ .bytes = 100, .docs = 10, .deleted = 0 },
@@ -314,9 +315,9 @@ test "the policy merges the lowest scored run, skipping a segment too large to j
     // A segment past half the cap with few deletes is left alone; one with
     // deletes past the allowance joins what fits under the cap, or with
     // nothing that fits is written again alone.
-    try testing.expectEqualSlices(usize, &.{}, p.choose(&.{ .{ .bytes = 900, .docs = 100, .deleted = 10 }, .{ .bytes = 50, .docs = 10, .deleted = 0 } }, &out));
-    try testing.expectEqualSlices(usize, &.{ 0, 1 }, p.choose(&.{ .{ .bytes = 900, .docs = 100, .deleted = 30 }, .{ .bytes = 50, .docs = 10, .deleted = 0 } }, &out));
-    try testing.expectEqualSlices(usize, &.{0}, p.choose(&.{ .{ .bytes = 1000, .docs = 100, .deleted = 45 }, .{ .bytes = 900, .docs = 100, .deleted = 0 } }, &out));
+    try expect.equalSlices(usize, &.{}, p.choose(&.{ .{ .bytes = 900, .docs = 100, .deleted = 10 }, .{ .bytes = 50, .docs = 10, .deleted = 0 } }, &out));
+    try expect.equalSlices(usize, &.{ 0, 1 }, p.choose(&.{ .{ .bytes = 900, .docs = 100, .deleted = 30 }, .{ .bytes = 50, .docs = 10, .deleted = 0 } }, &out));
+    try expect.equalSlices(usize, &.{0}, p.choose(&.{ .{ .bytes = 1000, .docs = 100, .deleted = 45 }, .{ .bytes = 900, .docs = 100, .deleted = 0 } }, &out));
     // Within the budget, nothing is due.
-    try testing.expectEqualSlices(usize, &.{}, p.choose(&.{ .{ .bytes = 100, .docs = 10, .deleted = 0 }, .{ .bytes = 20, .docs = 2, .deleted = 0 } }, &out));
+    try expect.equalSlices(usize, &.{}, p.choose(&.{ .{ .bytes = 100, .docs = 10, .deleted = 0 }, .{ .bytes = 20, .docs = 2, .deleted = 0 } }, &out));
 }

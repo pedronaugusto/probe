@@ -12,6 +12,7 @@ const Opened = @import("Opened.zig");
 const varint = @import("encoding/varint.zig");
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const gen = shakedown.gen;
 const io = testing.io;
 const write = segment.write;
@@ -140,7 +141,7 @@ fn againstModel(files: *Files, case: *shakedown.Case) anyerror!void {
             kept += 1;
         }
         model.ids[doc] = gen.intRange(s, u64, 0, 2 * docs);
-        try testing.expectEqual(doc, try builder.add(.{ .id = model.ids[doc], .values = values[0..schema.len] }));
+        try expect.equal(doc, try builder.add(.{ .id = model.ids[doc], .values = values[0..schema.len] }));
     }
 
     const segment_number = gen.int(s, u64);
@@ -149,7 +150,7 @@ fn againstModel(files: *Files, case: *shakedown.Case) anyerror!void {
     var held = try Held.open(files, s, out.items, segment_number, schema, docs);
     defer held.deinit();
     const seg = held.segmentOf();
-    try testing.expectEqual(docs, seg.docs);
+    try expect.equal(docs, seg.docs);
 
     for (schema, 0..) |f, p| {
         const place: u32 = @intCast(p);
@@ -159,18 +160,18 @@ fn againstModel(files: *Files, case: *shakedown.Case) anyerror!void {
             try expectPostings(&r, entry.value_ptr.items, f);
         }
         // A term the field does not hold.
-        if (!model.fields[p].contains("zz")) try testing.expectEqual(null, try seg.term(io, place, "zz"));
+        if (!model.fields[p].contains("zz")) try expect.equal(null, try seg.term(io, place, "zz"));
         if (f.kind == .text) {
             var total: u64 = 0;
             for (0..docs) |d| {
-                try testing.expectEqual(model.lengths[p][d], seg.length(place, @intCast(d)));
+                try expect.equal(model.lengths[p][d], seg.length(place, @intCast(d)));
                 total += model.lengths[p][d];
             }
-            try testing.expectEqual(total, seg.total(place));
+            try expect.equal(total, seg.total(place));
         }
         if (f.kind == .numeric) {
             var cursor: segment.columns.Cursor = .init(seg.column(place));
-            for (0..docs) |d| try testing.expectEqual(model.numbers[p][d], try cursor.get(@intCast(d)));
+            for (0..docs) |d| try expect.equal(model.numbers[p][d], try cursor.get(@intCast(d)));
         }
     }
     try expectIds(seg, model.ids[0..docs]);
@@ -184,8 +185,8 @@ fn againstModel(files: *Files, case: *shakedown.Case) anyerror!void {
     for (0..docs) |d| {
         try seg.storedOf(io, gpa, @intCast(d), &buffer, got[0..stored]);
         for (model.kept[d][0..stored], got[0..stored]) |want, value| switch (want) {
-            .bytes => |b| try testing.expectEqualSlices(u8, b, value.bytes),
-            .numeric => |n| try testing.expectEqual(n, value.numeric),
+            .bytes => |b| try expect.equalSlices(u8, b, value.bytes),
+            .numeric => |n| try expect.equal(n, value.numeric),
         };
     }
 }
@@ -195,21 +196,21 @@ fn againstModel(files: *Files, case: *shakedown.Case) anyerror!void {
 fn expectIds(seg: *const segment.read.Segment, ids: []const u64) !void {
     const docs = ids.len;
     for (0..docs) |d| {
-        try testing.expectEqual(ids[d], seg.idOf(@intCast(d)));
+        try expect.equal(ids[d], seg.idOf(@intCast(d)));
         var last: u32 = @intCast(d);
         for (d + 1..docs) |later| if (ids[later] == ids[d]) {
             last = @intCast(later);
         };
-        try testing.expectEqual(last, (try seg.docOf(ids[d])).?);
+        try expect.equal(last, (try seg.docOf(ids[d])).?);
         var walk = try seg.docsOf(ids[d]);
         var want = docs;
         while (want > 0) {
             want -= 1;
-            if (ids[want] == ids[d]) try testing.expectEqual(@as(u32, @intCast(want)), walk.next().?);
+            if (ids[want] == ids[d]) try expect.equal(@as(u32, @intCast(want)), walk.next().?);
         }
-        try testing.expectEqual(null, walk.next());
+        try expect.equal(null, walk.next());
     }
-    if (docs == 0) try testing.expectEqual(null, try seg.docOf(7));
+    if (docs == 0) try expect.equal(null, try seg.docOf(7));
 }
 
 /// The bodies of the files `out` holds: those held in memory checked whole;
@@ -260,17 +261,17 @@ fn expectPostings(r: *segment.read.TermReader, want: []const ModelPosting, f: Sc
         }
         for (docs) |d| {
             const got = (try r.postings.next()) orelse return error.TestExpectedEqual;
-            try testing.expectEqual(Posting{ .doc = d.doc, .freq = @intCast(d.tokens.items.len) }, got);
+            try expect.equal(Posting{ .doc = d.doc, .freq = @intCast(d.tokens.items.len) }, got);
             if (r.positions) |*pos| {
                 try pos.document(got.freq);
-                for (d.tokens.items) |t| try testing.expectEqual(t, (try pos.next()).?);
-                try testing.expectEqual(null, try pos.next());
+                for (d.tokens.items) |t| try expect.equal(t, (try pos.next()).?);
+                try expect.equal(null, try pos.next());
             }
         }
         at += docs.len;
     }
-    try testing.expectEqual(null, try r.postings.next());
-    try testing.expectEqual(f.positions, r.positions != null);
+    try expect.equal(null, try r.postings.next());
+    try expect.equal(f.positions, r.positions != null);
 }
 
 test "a segment reads back as its documents: postings, positions, offsets, lengths and ids" {
@@ -324,10 +325,10 @@ test "a length is bounded by the bytes after it, not by those before it is read"
     // A length that the bytes after it hold exactly.
     const bytes = [_]u8{ 2, 0xaa, 0xbb, 3, 0xcc, 0xdd };
     var at: usize = 0;
-    try testing.expectEqualSlices(u8, &.{ 0xaa, 0xbb }, try varint.readBytes(&bytes, &at));
-    try testing.expectEqual(@as(usize, 3), at);
+    try expect.equalSlices(u8, &.{ 0xaa, 0xbb }, try varint.readBytes(&bytes, &at));
+    try expect.equal(@as(usize, 3), at);
     // Three follow the length at 3 before it is read, two after.
-    try testing.expectError(error.Corrupt, varint.readBytes(&bytes, &at));
+    try expect.failure(error.Corrupt, varint.readBytes(&bytes, &at));
 }
 
 test "an id's earlier documents that lie are refused: one not before its later, of another id, or out of order" {
@@ -344,12 +345,12 @@ test "an id's earlier documents that lie are refused: one not before its later, 
     const ids = try gpa.dupe(u8, bodies.ids);
     defer gpa.free(ids);
     const pairs = 1 + 4 * 8 + 1;
-    try testing.expectEqual(@as(u8, 2), ids[pairs - 1]);
+    try expect.equal(@as(u8, 2), ids[pairs - 1]);
     bodies.ids = ids;
     var seg = try segment.read.Segment.parse(gpa, io, bodies, &schema, 1 << 20);
     var walk = try seg.docsOf(5);
-    for ([_]u32{ 3, 1, 0 }) |want| try testing.expectEqual(want, walk.next().?);
-    try testing.expectEqual(null, walk.next());
+    for ([_]u32{ 3, 1, 0 }) |want| try expect.equal(want, walk.next().?);
+    try expect.equal(null, walk.next());
     seg.deinit(gpa);
     const Lie = struct { at: usize, value: u32 };
     for ([_]Lie{
@@ -364,14 +365,14 @@ test "an id's earlier documents that lie are refused: one not before its later, 
     }) |lie| {
         const kept = ids[lie.at..][0..4].*;
         std.mem.writeInt(u32, ids[lie.at..][0..4], lie.value, .little);
-        try testing.expectError(error.Corrupt, segment.read.Segment.parse(gpa, io, bodies, &schema, 1 << 20));
+        try expect.failure(error.Corrupt, segment.read.Segment.parse(gpa, io, bodies, &schema, 1 << 20));
         ids[lie.at..][0..4].* = kept;
     }
     // The pairs out of order, each true.
     const first = ids[pairs..][0..8].*;
     @memcpy(ids[pairs..][0..8], ids[pairs + 8 ..][0..8]);
     ids[pairs + 8 ..][0..8].* = first;
-    try testing.expectError(error.Corrupt, segment.read.Segment.parse(gpa, io, bodies, &schema, 1 << 20));
+    try expect.failure(error.Corrupt, segment.read.Segment.parse(gpa, io, bodies, &schema, 1 << 20));
 }
 
 test "a segment whose ids are damaged on disk is refused when opened, by their checksum alone" {
@@ -390,5 +391,5 @@ test "a segment whose ids are damaged on disk is refused when opened, by their c
     out.items[@intFromPtr(ids.ptr) - @intFromPtr(out.items.ptr) + 1] ^= 0xff;
     var name_buffer: [segment_files.max_name_bytes]u8 = undefined;
     try files.tmp.dir.writeFile(io, .{ .sub_path = segment_files.name(&name_buffer, 3, .segment, 0), .data = out.items });
-    try testing.expectError(error.Corrupt, Opened.open(gpa, io, files.tmp.dir, &schema, .{ .number = 3, .docs = 1 }, 1 << 20));
+    try expect.failure(error.Corrupt, Opened.open(gpa, io, files.tmp.dir, &schema, .{ .number = 3, .docs = 1 }, 1 << 20));
 }

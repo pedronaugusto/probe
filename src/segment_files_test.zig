@@ -9,6 +9,7 @@ const Files = @import("sources_test.zig").Files;
 const Source = @import("segment.zig").source.Source;
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const gen = shakedown.gen;
 const io = testing.io;
 
@@ -41,7 +42,7 @@ fn sectionsOf(s: *shakedown.Source, pool: []const u8) files.Sections {
 
 test "a file's header is its magic, format, kind and segment, little endian" {
     const h = files.header(.segment, 0x0102030405060708);
-    try testing.expectEqualSlices(u8, "probeidx" ++ "\x01\x00" ++ "\x01" ++ "\x00\x00\x00\x00\x00" ++ "\x08\x07\x06\x05\x04\x03\x02\x01", &h);
+    try expect.equalSlices(u8, "probeidx" ++ "\x01\x00" ++ "\x01" ++ "\x00\x00\x00\x00\x00" ++ "\x08\x07\x06\x05\x04\x03\x02\x01", &h);
 }
 
 test "names: the segment in hex, its file .seg, deletions .del with their generation" {
@@ -54,20 +55,20 @@ test "a deletions file of another segment or a newer format, or cut short, is re
     var buffer: [64]u8 = undefined;
     const file = frame(&buffer, 7, "body");
     try testing.expectEqualStrings("body", (try checked(7, file)).bytes);
-    try testing.expectError(error.Corrupt, checked(8, file));
+    try expect.failure(error.Corrupt, checked(8, file));
     const as_segment: files.Expected = .{ .kind = .segment, .segment = 7 };
-    try testing.expectError(error.Corrupt, as_segment.checkSegment(.init(file)));
-    try testing.expectError(error.Corrupt, checked(7, file[0 .. file.len - 1]));
-    try testing.expectError(error.Corrupt, checked(7, file[0 .. files.header_bytes + files.footer_bytes - 1]));
+    try expect.failure(error.Corrupt, as_segment.checkSegment(.init(file)));
+    try expect.failure(error.Corrupt, checked(7, file[0 .. file.len - 1]));
+    try expect.failure(error.Corrupt, checked(7, file[0 .. files.header_bytes + files.footer_bytes - 1]));
     // A newer format, its CRC-32C whole: refused for its version.
     std.mem.writeInt(u16, file[8..10], files.format + 1, .little);
     std.mem.writeInt(u32, file[file.len - 4 ..][0..4], files.crc32c(0, file[0 .. file.len - 4]), .little);
-    try testing.expectError(error.VersionTooNew, checked(7, file));
+    try expect.failure(error.VersionTooNew, checked(7, file));
     // A zero byte set, its CRC-32C whole.
     std.mem.writeInt(u16, file[8..10], files.format, .little);
     file[13] = 1;
     std.mem.writeInt(u32, file[file.len - 4 ..][0..4], files.crc32c(0, file[0 .. file.len - 4]), .little);
-    try testing.expectError(error.Corrupt, checked(7, file));
+    try expect.failure(error.Corrupt, checked(7, file));
 }
 
 fn segmentFlip(_: void, case: *shakedown.Case) anyerror!void {
@@ -82,7 +83,7 @@ fn segmentFlip(_: void, case: *shakedown.Case) anyerror!void {
     try files.appendSegment(gpa, &file, segment, &sections);
     const e: files.Expected = .{ .kind = .segment, .segment = segment };
     const back = try e.checkSegment(.init(file.items));
-    for (sections, back) |want, got| try testing.expectEqualSlices(u8, want, got);
+    for (sections, back) |want, got| try expect.equalSlices(u8, want, got);
     // Any one bit changed anywhere is refused.
     file.items[gen.intRange(s, usize, 0, file.items.len - 1)] ^= @as(u8, 1) << gen.intRange(s, u3, 0, 7);
     if (e.checkSegment(.init(file.items))) |_| return error.TestUnexpectedResult else |_| {}
@@ -99,7 +100,7 @@ fn deletionsFlip(_: void, case: *shakedown.Case) anyerror!void {
     const segment = gen.int(s, u64);
     var buffer: [80]u8 = undefined;
     const file = frame(&buffer, segment, body);
-    try testing.expectEqualSlices(u8, body, (try checked(segment, file)).bytes);
+    try expect.equalSlices(u8, body, (try checked(segment, file)).bytes);
     // Any one bit changed anywhere is refused.
     const at = gen.intRange(s, usize, 0, file.len - 1);
     file[at] ^= @as(u8, 1) << gen.intRange(s, u3, 0, 7);
@@ -123,7 +124,7 @@ fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
     // Sections that lie end to end inside the file, between its frame.
     var total: usize = files.header_bytes + files.table_bytes + files.footer_bytes;
     for (sections) |section| total += section.len;
-    try testing.expectEqual(bytes.len, total);
+    try expect.equal(bytes.len, total);
 }
 
 test "fuzz: any bytes are refused as a file, or give sections or a body within them" {
@@ -166,14 +167,14 @@ fn openedAsChecked(f: *Files, case: *shakedown.Case) anyerror!void {
         for (checked_sections, std.enums.values(files.Section)) |want, section| {
             const entry = table.of(section);
             var read_back: [64]u8 = undefined;
-            try testing.expectEqual(want.len, entry.len);
+            try expect.equal(want.len, entry.len);
             try whole.read(io, entry.offset, read_back[0..want.len]);
-            try testing.expectEqualSlices(u8, want, read_back[0..want.len]);
+            try expect.equalSlices(u8, want, read_back[0..want.len]);
         }
-    } else |err| try testing.expectError(err, by_open);
+    } else |err| try expect.failure(err, by_open);
     // A whole file another segment's is refused at its open, for its header.
     if (change == 0) {
-        if (by_check) |_| {} else |err| try testing.expectError(err, e.openSegment(io, opened));
+        if (by_check) |_| {} else |err| try expect.failure(err, e.openSegment(io, opened));
     }
 }
 
@@ -197,9 +198,9 @@ test "a segment with a section changed opens, and is refused by its section's ch
     const opened = try f.fileOf(file.items);
     const e: files.Expected = .{ .kind = .segment, .segment = 5 };
     const table = try e.openSegment(io, opened);
-    try testing.expectError(error.Corrupt, table.checkSection(.postings, file.items[postings_at..][0..sections[0].len]));
+    try expect.failure(error.Corrupt, table.checkSection(.postings, file.items[postings_at..][0..sections[0].len]));
     var buffer: [16]u8 = undefined;
-    try testing.expectError(error.Corrupt, e.verify(io, opened, &buffer));
+    try expect.failure(error.Corrupt, e.verify(io, opened, &buffer));
 }
 
 fn namesBack(_: void, case: *shakedown.Case) anyerror!void {
@@ -207,7 +208,7 @@ fn namesBack(_: void, case: *shakedown.Case) anyerror!void {
     var buffer: [files.max_name_bytes]u8 = undefined;
     const kind = gen.enumValue(s, files.Kind);
     const named: files.Named = .{ .segment = gen.int(s, u64), .kind = kind, .generation = if (kind == .deletions) gen.int(s, u64) else 0 };
-    try testing.expectEqual(named, files.parseName(files.name(&buffer, named.segment, named.kind, named.generation)).?);
+    try expect.equal(named, files.parseName(files.name(&buffer, named.segment, named.kind, named.generation)).?);
     // Any entry that parses is that name exactly.
     const model = files.name(&buffer, gen.int(s, u64), gen.enumValue(s, files.Kind), gen.int(s, u64));
     var entry: [files.max_name_bytes + 2]u8 = undefined;
@@ -230,5 +231,5 @@ test "a segment with bytes between its sections and its table is refused" {
     // A byte after the last section: the table and its CRC-32C unchanged.
     try file.insert(gpa, file.items.len - files.table_bytes - files.footer_bytes, 0);
     const e: files.Expected = .{ .kind = .segment, .segment = 5 };
-    try testing.expectError(error.Corrupt, e.checkSegment(.init(file.items)));
+    try expect.failure(error.Corrupt, e.checkSegment(.init(file.items)));
 }
