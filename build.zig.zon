@@ -26,8 +26,8 @@
             .hash = "airlock-0.8.1-rfvu6BF3CQBEYeuUkSX68kuLDljZNXnJB5VTdM_WEmSm",
         },
         .spectra = .{
-            .url = "git+https://github.com/pedronaugusto/spectra#f3120e26b3f201c554e09f522607975f712f34a0",
-            .hash = "spectra-0.1.0-t6DGCLcXDgCsaKemj33-zHd7nGEKHOBaHDS5Ohb6Ey6B",
+            .url = "git+https://github.com/pedronaugusto/spectra?ref=v0.1.0#c4d1979e5429710e19782498498165aee9b9dbd2",
+            .hash = "spectra-0.1.0-t6DGCNsXDgDj_8UEJemp4dzATUSzGdJ2JRiZ2J9hMxr8",
         },
     },
     .dev_dependencies = .{
