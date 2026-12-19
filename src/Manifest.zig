@@ -169,13 +169,13 @@ pub fn parse(arena: Allocator, bytes: aegis.input.Untrusted([]const u8), expecte
 fn read(c: Context, bytes: []const u8) ParseError!Manifest {
     // The format first, so a newer manifest is told from a broken one.
     const Format = struct { format: u16 };
-    const format = strand.json.parseLeaky(Format, c.arena, bytes, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+    const format = strand.json.parseLeaky(Format, c.arena, bytes, .{ .ignore_unknown_fields = true }, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.Corrupt,
     };
     if (format.format == 0) return error.Corrupt;
     if (format.format > current_format) return error.VersionTooNew;
-    const m = strand.json.parseLeaky(Manifest, c.arena, bytes, .{}) catch |err| switch (err) {
+    const m = strand.json.parseLeaky(Manifest, c.arena, bytes, .{}, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.Corrupt,
     };
