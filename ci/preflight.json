@@ -1,4 +1,5 @@
 {
+  "site": {"description": "Full-text search for Zig: an inverted index of immutable segments with BM25 ranking, term, phrase and prefix queries, crash-safe commits", "category": "storage", "license": "MIT"},
   "sources": [
     "src"
   ],
