@@ -8,6 +8,9 @@
   "links_in_one_job": [
     "windows"
   ],
+  "shards": {
+    "riscv64": 4
+  },
   "compile_step": "check",
   "targets": [
     "x86_64-linux-gnu",
