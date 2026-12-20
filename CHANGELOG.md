@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-20
+
 ### Added
 
 - `Index(Doc)`: the index of a document type. `openWriter` takes the directory's writer lock and opens the newest commit; the writer adds, deletes by `Id`, updates, `refresh`es for its own snapshots (`reader`), `commit`s (the generation, `MustUse`) and runs `mergeStep` (a `MergeReport`, `MustUse`). `openReader` opens the newest commit; a snapshot `search`es with `SearchOptions` (`top`, `sort` by score or a numeric `Field` either way, `after` a `Cursor` for the next page, `count_up_to` for the total: exact up to it and `at_least` past it, counted by matching, never by scoring what WAND passed), `count`s, reads a hit's stored fields as `Index(Doc).Stored` (a struct of `Doc`'s stored fields alone, typed as `Doc` types them) and `reopen`s. A hit carries its `Id`, score, `SegmentRef` and `DocId`; a hit or cursor of another snapshot is `StaleHit`. `Index(Doc).Query` is parsed from the query language (`ParseOptions`: default fields, limits, a `QueryDiagnostic`) or built in code (`Query.Builder`: `term`, `phrase`, `prefix`, `range` in the field's own type, `all`, `none`, `and`, `or`, `not`, `boost`), its words analyzed as the language does; a field is named by `Index(Doc).Field`, so one not declared does not compile. `OpenDiagnostic` says why an index did not open: the first field or limit that differs, or the file a check refused. A document whose text passes `Limits.document_bytes` is `FieldTooLong` before it is analyzed. Closed error sets: `OpenError`, `AddError`, `FlushError`, `CommitError`, `MergeError`, `QueryParseError`, `SearchError`, `StoredError`.
@@ -36,3 +38,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Pins warp 0.5.1, strand 0.16.0, airlock 0.8.1 and spectra 0.1.0, with aegis 0.5.0 and xenoglyph 0.6.2, the family's released lines, so a program on probe and those packages links one of each; development on preflight 0.20.1 and shakedown 0.8.0.
 - The manifest is read through strand 0.16.0's JSON parse, its accepted input named apart from its options: the format's header ignores fields it does not know, the manifest refuses them and any member given twice, as before.
 - Requires Zig 0.17.1 (`minimum_zig_version`), the family's Zig.
+
+[Unreleased]: https://github.com/pedronaugusto/probe/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/pedronaugusto/probe/releases/tag/v0.1.0
