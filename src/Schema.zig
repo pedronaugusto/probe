@@ -12,9 +12,10 @@
 //!
 //! `id` names the field holding the document's id: a `u64`, an aegis id of
 //! `u64`, or a text, any `[]const u8`, held whole however long. To search by
-//! a text id, declare its field a keyword too. Each field is a field of the type: `text` and `keyword` of
-//! `[]const u8`, `numeric` of `u64`, `i64` or an aegis scalar of either
-//! (an instant, a count, an id). A text field may set its BM25 parameters,
+//! a text id, declare its field a keyword too. Each field is a field of the
+//! type: `text` and `keyword` of `[]const u8`, `numeric` of `u64`, `i64` or
+//! an aegis scalar of either (an instant, a count, an id). A text field may
+//! set its BM25 parameters,
 //! `.bm25 = .{ .k1 = 1.2, .b = 0.75 }` (those by default): they are read
 //! when a query is scored and never stored, so changing them changes
 //! scores and never makes an index `SchemaMismatch`. A declaration that

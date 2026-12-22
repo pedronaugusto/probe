@@ -1,10 +1,10 @@
 //! The merge against the segment writer: segments merged, their deleted
 //! documents dropped, are byte for byte the segment built from their live
 //! documents in order, since one writer writes both, with ids of either
-//! kind. A source whose
-//! postings or stored blocks have any one bit changed refuses the merge,
-//! naming the segment and the section. The policy keeps every merge within
-//! its cap and the index within its tier and deletes budget.
+//! kind. A source whose postings or stored blocks have any one bit changed
+//! refuses the merge, naming the segment and the section. The policy keeps
+//! every merge within its cap and the index within its tier and deletes
+//! budget.
 const std = @import("std");
 const shakedown = @import("shakedown");
 const merge = @import("merge.zig");

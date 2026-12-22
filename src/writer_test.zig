@@ -2,8 +2,8 @@
 //! deletes, updates, refreshes, commits and reopens leaves the segments
 //! holding exactly the model's live documents, a reopen exactly the last
 //! commit's, and the directory no manifest past the retention nor a file
-//! none of the kept manifests names; with ids of either kind. A second writer is refused while the
-//! first holds the lock.
+//! none of the kept manifests names; with ids of either kind. A second
+//! writer is refused while the first holds the lock.
 const std = @import("std");
 const shakedown = @import("shakedown");
 const Writer = @import("Writer.zig");
