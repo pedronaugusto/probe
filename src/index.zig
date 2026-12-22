@@ -153,7 +153,7 @@ pub fn Index(comptime Doc: type) type {
             pub fn add(w: *Writer, io: Io, doc: Doc) AddError!void {
                 var values: [fields.len]segment.write.Value = undefined;
                 try w.documentOf(&doc, &values);
-                try w.inner.add(io, .{ .id = idOf(&doc), .values = &values });
+                try w.inner.add(io, .{ .id = .{ .integer = idOf(&doc) }, .values = &values });
             }
 
             /// Deletes every document added with `id` before.
@@ -165,7 +165,7 @@ pub fn Index(comptime Doc: type) type {
             pub fn update(w: *Writer, io: Io, doc: Doc) AddError!void {
                 var values: [fields.len]segment.write.Value = undefined;
                 try w.documentOf(&doc, &values);
-                try w.inner.update(io, .{ .id = idOf(&doc), .values = &values });
+                try w.inner.update(io, .{ .id = .{ .integer = idOf(&doc) }, .values = &values });
             }
 
             /// Closes what was added since into a segment the writer's
@@ -309,7 +309,7 @@ pub fn Index(comptime Doc: type) type {
                 for (found, hits) |f, *h| {
                     const s = &r.inner.segments[f.segment];
                     h.* = .{
-                        .id = .fromRaw(s.read().idOf(f.doc)),
+                        .id = .fromRaw(s.read().idOf(f.doc).integer),
                         .score = f.score,
                         .segment = r.refOf(f.segment),
                         .doc = ids.DocId.from(f.doc, s.docs()) catch aegis.assert.never("a hit's doc is in its segment"),

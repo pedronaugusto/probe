@@ -69,7 +69,7 @@ fn openDir(io: Io) !?Io.Dir {
 fn add(w: *Writer, io: Io, id: u64, serial: u8, update: bool) !void {
     const serial_text = [1]u8{'0' + serial};
     const values = [_]segment.write.Value{ .{ .text = "alpha beta" }, .{ .keyword = &serial_text } };
-    const doc: segment.write.Document = .{ .id = id, .values = &values };
+    const doc: segment.write.Document = .{ .id = .{ .integer = id }, .values = &values };
     if (update) try w.update(io, doc) else try w.add(io, doc);
 }
 

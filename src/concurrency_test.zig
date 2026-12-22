@@ -76,7 +76,7 @@ const bodies = [_][]const u8{ "alpha beta", "alpha gamma alpha", "beta" };
 fn add(w: *Writer, io: Io, id: u64, serial: u32) !void {
     var serial_text: [10]u8 = undefined;
     const values = [_]segment.write.Value{ .{ .text = bodies[serial] }, .{ .keyword = try std.mem.print(&serial_text, "{d}", .{serial}) } };
-    try w.add(io, .{ .id = id, .values = &values });
+    try w.add(io, .{ .id = .{ .integer = id }, .values = &values });
 }
 
 /// `r` holds exactly the documents of its commit.

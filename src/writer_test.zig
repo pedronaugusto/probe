@@ -123,7 +123,7 @@ fn againstModel(_: void, case: *shakedown.Case) anyerror!void {
                     .{ .text = words[gen.intRange(s, usize, 0, words.len - 1)] },
                     .{ .keyword = try std.mem.print(&serial_text, "{d}", .{serial}) },
                 };
-                const doc: segment.write.Document = .{ .id = id, .values = &values };
+                const doc: segment.write.Document = .{ .id = .{ .integer = id }, .values = &values };
                 if (op == .update) try w.update(io, doc) else try w.add(io, doc);
                 try current.append(gpa, .{ .id = id, .serial = serial });
                 serial += 1;

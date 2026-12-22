@@ -16,11 +16,13 @@
 //!               place: its place, a varint, the sum of its lengths, u64,
 //!               and each document's length, u32, little endian
 //!     ids       the documents, a varint; what the ids are, a byte
-//!               (`ids.Kind`), always 0, integers; each document's id, u64
-//!               little endian; each document added after another with its
-//!               id, a count, a varint, then by document, rising, the
-//!               document and the one before it with its id, u32 each,
-//!               little endian; then an FST from each id, eight bytes big
+//!               (`ids.Kind`); for integers each document's id, u64, for
+//!               texts where each one's starts, from 0 and rising, and
+//!               where the last ends, u64 each, then the texts end to end;
+//!               each document added after another with its id, a count, a
+//!               varint, then by document, rising, the document and the
+//!               one before it with its id, u32 each; all little endian;
+//!               then an FST from each id, an integer's eight bytes big
 //!               endian so their order is the ids', to its last document
 //!     columns   the numeric fields, a varint; per numeric field, rising by
 //!               place: its place and its column's length, varints, and
@@ -36,6 +38,7 @@ const aegis = @import("aegis");
 const Schema = @import("../Schema.zig");
 const Pipeline = @import("../analysis/Pipeline.zig");
 const IdKind = @import("../ids.zig").Kind;
+const IdKey = @import("../ids.zig").Key;
 const fst = @import("../encoding/fst.zig");
 const varint = @import("../encoding/varint.zig");
 const sorting = @import("../sorting.zig");
@@ -57,8 +60,106 @@ pub const Value = union(enum) {
 
 /// A document: its id, and a value for each field of the schema, in order.
 pub const Document = struct {
-    id: u64,
+    id: IdKey,
     values: []const Value,
+};
+
+/// The ids of a segment's documents, all of one kind, gathered by doc.
+pub const Ids = union(IdKind) {
+    integer: std.ArrayList(u64),
+    text: Text,
+
+    const Text = struct {
+        /// Where each document's id ends in `bytes`, by doc: the next one's
+        /// starts there.
+        ends: std.ArrayList(u64) = .empty,
+        bytes: std.ArrayList(u8) = .empty,
+
+        fn at(t: *const Text, doc: usize) []const u8 {
+            const start: usize = if (doc == 0) 0 else @intCast(t.ends.items[doc - 1]);
+            const end: usize = @intCast(t.ends.items[doc]);
+            return t.bytes.items[start..end];
+        }
+
+        /// By id, then by doc, so no two documents are equal.
+        fn before(t: *const Text, a: u32, b: u32) bool {
+            return switch (std.mem.order(u8, t.at(a), t.at(b))) {
+                .lt => true,
+                .gt => false,
+                .eq => a < b,
+            };
+        }
+    };
+
+    pub fn init(kind: IdKind) Ids {
+        return switch (kind) {
+            .integer => .{ .integer = .empty },
+            .text => .{ .text = .{} },
+        };
+    }
+
+    pub fn deinit(ids: *Ids, gpa: Allocator) void {
+        switch (ids.*) {
+            .integer => |*list| list.deinit(gpa),
+            .text => |*t| {
+                t.ends.deinit(gpa);
+                t.bytes.deinit(gpa);
+            },
+        }
+    }
+
+    /// Adds the next document's id; a text's bytes are copied.
+    pub fn append(ids: *Ids, gpa: Allocator, id: IdKey) Allocator.Error!void {
+        aegis.assert.invariant(std.meta.activeTag(id) == std.meta.activeTag(ids.*), "a segment's ids are of one kind");
+        switch (ids.*) {
+            .integer => |*list| try list.append(gpa, id.integer),
+            .text => |*t| {
+                try t.ends.ensureUnusedCapacity(gpa, 1);
+                try t.bytes.appendSlice(gpa, id.text);
+                t.ends.appendAssumeCapacity(t.bytes.items.len);
+            },
+        }
+    }
+
+    /// The documents whose ids are held.
+    fn len(ids: *const Ids) usize {
+        return switch (ids.*) {
+            .integer => |*list| list.items.len,
+            .text => |*t| t.ends.items.len,
+        };
+    }
+
+    fn at(ids: *const Ids, doc: usize) IdKey {
+        return switch (ids.*) {
+            .integer => |*list| .{ .integer = list.items[doc] },
+            .text => |*t| .{ .text = t.at(doc) },
+        };
+    }
+
+    /// Each document, by id then by doc, behind a number the documents of
+    /// one id share: each run of a number is an id's documents.
+    fn sorted(ids: *const Ids, gpa: Allocator) Allocator.Error![]sorting.Key {
+        const pairs = try gpa.alloc(sorting.Key, ids.len());
+        errdefer gpa.free(pairs);
+        switch (ids.*) {
+            .integer => |*list| {
+                for (pairs, list.items, 0..) |*p, id, doc| p.* = .{ id, doc };
+                sorting.rising(pairs);
+            },
+            .text => |*t| {
+                const order = try gpa.alloc(u32, pairs.len);
+                defer gpa.free(order);
+                for (order, 0..) |*o, doc| o.* = @intCast(doc);
+                std.mem.sortUnstable(u32, order, t, Text.before);
+                var rank: u64 = 0;
+                for (pairs, order, 0..) |*p, doc, i| {
+                    if (i > 0 and !std.mem.eql(u8, t.at(order[i - 1]), t.at(doc))) rank += 1;
+                    p.* = .{ rank, doc };
+                }
+            },
+        }
+        return pairs;
+    }
 };
 
 /// A term's postings and tokens being gathered.
@@ -86,14 +187,15 @@ pub const Builder = struct {
     schema: []const Schema.Field,
     fields: []Field,
     term_buffer: []u8,
-    ids: std.ArrayList(u64) = .empty,
+    ids: Ids,
     docs: u32 = 0,
     store: store.Writer,
     /// A document's stored values, gathered for the store.
     stored: []store.Value,
 
-    /// A builder for documents of `schema`, each term cut to `term_bytes`.
-    pub fn init(gpa: Allocator, schema: []const Schema.Field, term_bytes: u16) Allocator.Error!Builder {
+    /// A builder for documents of `schema` whose ids are `id_kind`, each
+    /// term cut to `term_bytes`.
+    pub fn init(gpa: Allocator, schema: []const Schema.Field, id_kind: IdKind, term_bytes: u16) Allocator.Error!Builder {
         const fields = try gpa.alloc(Field, schema.len);
         errdefer gpa.free(fields);
         @memset(fields, .{});
@@ -101,7 +203,7 @@ pub const Builder = struct {
         errdefer gpa.free(term_buffer);
         const stored = try gpa.alloc(store.Value, schema.len);
         errdefer gpa.free(stored);
-        return .{ .gpa = gpa, .arena = .init(gpa), .schema = schema, .fields = fields, .term_buffer = term_buffer, .store = try .init(gpa), .stored = stored };
+        return .{ .gpa = gpa, .arena = .init(gpa), .schema = schema, .fields = fields, .term_buffer = term_buffer, .ids = .init(id_kind), .store = try .init(gpa), .stored = stored };
     }
 
     pub fn deinit(b: *Builder) void {
@@ -244,7 +346,7 @@ pub const Builder = struct {
         try stream.write(entry.items);
         stream.end(.columns);
         entry.clearRetainingCapacity();
-        try appendIds(gpa, &entry, b.ids.items);
+        try appendIds(gpa, &entry, &b.ids);
         try stream.write(entry.items);
         stream.end(.ids);
         try stream.finish();
@@ -349,16 +451,20 @@ pub fn appendColumns(gpa: Allocator, out: *std.ArrayList(u8), schema: []const Sc
     }
 }
 
-/// Appends the ids section of documents whose ids are `ids`, by doc.
-pub fn appendIds(gpa: Allocator, out: *std.ArrayList(u8), ids: []const u64) Allocator.Error!void {
-    try varint.append(gpa, out, ids.len);
-    try out.append(gpa, @backingInt(IdKind.integer));
-    for (ids) |id| try appendInt(gpa, out, u64, id);
-    // Sorted by id, then by doc: each run is an id's documents.
-    const pairs = try gpa.alloc([2]u64, ids.len);
+/// Appends the ids section of the documents whose ids are `ids`.
+pub fn appendIds(gpa: Allocator, out: *std.ArrayList(u8), ids: *const Ids) Allocator.Error!void {
+    try varint.append(gpa, out, ids.len());
+    try out.append(gpa, @backingInt(std.meta.activeTag(ids.*)));
+    switch (ids.*) {
+        .integer => |*list| for (list.items) |id| try appendInt(gpa, out, u64, id),
+        .text => |*t| {
+            try appendInt(gpa, out, u64, 0);
+            for (t.ends.items) |end| try appendInt(gpa, out, u64, end);
+            try out.appendSlice(gpa, t.bytes.items);
+        },
+    }
+    const pairs = try ids.sorted(gpa);
     defer gpa.free(pairs);
-    for (pairs, ids, 0..) |*p, id, doc| p.* = .{ id, doc };
-    sorting.rising(pairs);
     // Each document added after another with its id, and that one, by doc.
     var earlier: std.ArrayList(sorting.Key) = .empty;
     defer earlier.deinit(gpa);
@@ -380,8 +486,7 @@ pub fn appendIds(gpa: Allocator, out: *std.ArrayList(u8), ids: []const u64) Allo
     for (pairs, 0..) |p, i| {
         if (i + 1 < pairs.len and pairs[i + 1][0] == p[0]) continue;
         var key: [8]u8 = undefined;
-        std.mem.writeInt(u64, &key, p[0], .big);
-        map.add(&key, p[1]) catch |err| return rising(err);
+        map.add(ids.at(@intCast(p[1])).bytes(&key), p[1]) catch |err| return rising(err);
     }
     // `finish` writes into a list of its own, which it clears first.
     var keys: std.ArrayList(u8) = .empty;

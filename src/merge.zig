@@ -102,9 +102,9 @@ const Merge = struct {
     }
 };
 
-/// Merges `inputs`, segments of documents of `schema` whose terms are at
-/// most `term_bytes` long, into segment `number`'s file streamed into
-/// `out`: its live documents' count.
+/// Merges `inputs`, at least one segment, of documents of `schema` whose ids
+/// are of one kind and whose terms are at most `term_bytes` long, into
+/// segment `number`'s file streamed into `out`: its live documents' count.
 pub fn merge(gpa: Allocator, io: Io, schema: []const Schema.Field, term_bytes: u16, inputs: []const Input, out: *Io.Writer, number: u64, diagnostic: ?*Diagnostic) Error!u32 {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -137,7 +137,9 @@ pub fn merge(gpa: Allocator, io: Io, schema: []const Schema.Field, term_bytes: u
             };
         }
     }
-    const ids = try a.alloc(u64, docs);
+    aegis.assert.invariant(inputs.len > 0, "a merge has a source");
+    var ids: write.Ids = .init(inputs[0].segment.idKind());
+    defer ids.deinit(gpa);
     const totals = try a.alloc(u64, schema.len);
     const cols = try a.alloc([]u64, schema.len);
     for (schema, m.lengths, totals, cols) |f, *l, *t, *c| {
@@ -151,7 +153,7 @@ pub fn merge(gpa: Allocator, io: Io, schema: []const Schema.Field, term_bytes: u
         for (map, 0..) |to, d| {
             if (to == Merge.gone) continue;
             const doc: u32 = @intCast(d);
-            ids[to] = in.segment.idOf(doc);
+            try ids.append(gpa, in.segment.idOf(doc));
             for (schema, 0..) |f, place| switch (f.kind) {
                 .text => {
                     const l = in.segment.length(@intCast(place), doc);
@@ -190,7 +192,7 @@ pub fn merge(gpa: Allocator, io: Io, schema: []const Schema.Field, term_bytes: u
     try put(&stream, section.items);
     stream.end(.columns);
     section.clearRetainingCapacity();
-    try write.appendIds(gpa, &section, ids);
+    try write.appendIds(gpa, &section, &ids);
     try put(&stream, section.items);
     stream.end(.ids);
     stream.finish() catch return error.WriteFailed;

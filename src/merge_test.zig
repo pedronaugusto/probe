@@ -1,6 +1,7 @@
 //! The merge against the segment writer: segments merged, their deleted
 //! documents dropped, are byte for byte the segment built from their live
-//! documents in order, since one writer writes both. A source whose
+//! documents in order, since one writer writes both, with ids of either
+//! kind. A source whose
 //! postings or stored blocks have any one bit changed refuses the merge,
 //! naming the segment and the section. The policy keeps every merge within
 //! its cap and the index within its tier and deletes budget.
@@ -11,6 +12,8 @@ const Opened = @import("Opened.zig");
 const Schema = @import("Schema.zig");
 const bitmap = @import("encoding.zig").bitmap;
 const segment = @import("segment.zig");
+const IdKind = @import("ids.zig").Kind;
+const reference = @import("testing/reference.zig");
 
 const testing = std.testing;
 const expect = @import("shakedown").expect;
@@ -32,6 +35,7 @@ const max_block = 16 * 1024 * 1024 + segment.store.block_bytes;
 
 /// A document's text, its values pointing into it.
 const Doc = struct {
+    /// As `reference.idOf` numbers it.
     id: u64,
     body: [400]u8 = undefined,
     body_len: usize = 0,
@@ -59,13 +63,14 @@ fn docOf(s: *shakedown.Source) Doc {
     return d;
 }
 
-/// The file of a segment of `docs`.
-fn build(gpa: std.mem.Allocator, docs: []const Doc, number: u64) !std.ArrayList(u8) {
-    var b: write.Builder = try .init(gpa, &schema, 255);
+/// The file of a segment of `docs`, their ids `id_kind`.
+fn build(gpa: std.mem.Allocator, id_kind: IdKind, docs: []const Doc, number: u64) !std.ArrayList(u8) {
+    var b: write.Builder = try .init(gpa, &schema, id_kind, 255);
     defer b.deinit();
     for (docs) |*d| {
         const values = d.values();
-        _ = try b.add(.{ .id = d.id, .values = &values });
+        var id_buffer: [reference.id_bytes]u8 = undefined;
+        _ = try b.add(.{ .id = reference.idOf(&id_buffer, id_kind, d.id), .values = &values });
     }
     return b.finish(number);
 }
@@ -75,12 +80,12 @@ const Held = union(enum) {
     memory: segment.read.Segment,
     disk: Opened,
 
-    fn open(tmp: std.Io.Dir, file: []const u8, number: u64, docs: u32, disk: bool) !Held {
+    fn open(tmp: std.Io.Dir, id_kind: IdKind, file: []const u8, number: u64, docs: u32, disk: bool) !Held {
         const gpa = testing.allocator;
         if (disk) {
             var name_buffer: [files.max_name_bytes]u8 = undefined;
             try tmp.writeFile(io, .{ .sub_path = files.name(&name_buffer, number, .segment, 0), .data = file });
-            return .{ .disk = try Opened.open(gpa, io, tmp, &schema, .{ .number = number, .docs = docs }, max_block) };
+            return .{ .disk = try Opened.open(gpa, io, tmp, &schema, id_kind, .{ .number = number, .docs = docs }, max_block) };
         }
         const e: files.Expected = .{ .kind = .segment, .segment = number };
         return .{ .memory = try segment.read.Segment.parse(gpa, io, segment.read.inMemory(try e.checkSegment(.init(file))), &schema, max_block) };
@@ -103,7 +108,7 @@ const Held = union(enum) {
 
 const max_sources = 4;
 
-fn asBuilt(_: void, case: *shakedown.Case) anyerror!void {
+fn asBuilt(id_kind: IdKind, case: *shakedown.Case) anyerror!void {
     const s = case.source;
     const gpa = testing.allocator;
     var tmp = testing.tmpDir(.{});
@@ -128,8 +133,8 @@ fn asBuilt(_: void, case: *shakedown.Case) anyerror!void {
         const docs = all[used..][0..gen.intRange(s, usize, 1, 70)];
         used += docs.len;
         for (docs) |*d| d.* = docOf(s);
-        built[i] = try build(gpa, docs, i);
-        held[i] = Held.open(tmp.dir, built[i].items, i, @intCast(docs.len), gen.boolean(s)) catch |err| {
+        built[i] = try build(gpa, id_kind, docs, i);
+        held[i] = Held.open(tmp.dir, id_kind, built[i].items, i, @intCast(docs.len), gen.boolean(s)) catch |err| {
             built[i].deinit(gpa);
             return err;
         };
@@ -144,7 +149,7 @@ fn asBuilt(_: void, case: *shakedown.Case) anyerror!void {
         }
         inputs[i] = held[i].input(i, if (deleted[i]) |*b| b else null);
     }
-    var want = try build(gpa, live.items, 99);
+    var want = try build(gpa, id_kind, live.items, 99);
     defer want.deinit(gpa);
     var got: std.Io.Writer.Allocating = .init(gpa);
     defer got.deinit();
@@ -159,10 +164,63 @@ test "segments merged are the segment built from their live documents, byte for 
     // segment built from the live documents leaves out (title and body;
     // title alone).
     const regressions = [_][]const u8{ "0:0:0:0:0:0:0:3:0:0:0:0:1", "0:0:0:0:0:0:0:0:0:1" };
-    try shakedown.check(testing.allocator, {}, asBuilt, .{ .seed = 0x6d657267, .cases = 120, .regressions = &regressions });
+    for (std.enums.values(IdKind)) |id_kind| {
+        try shakedown.check(testing.allocator, id_kind, asBuilt, .{ .seed = 0x6d657267, .cases = 120, .regressions = &regressions });
+    }
 }
 
-fn flipped(_: void, case: *shakedown.Case) anyerror!void {
+test "a merge keeps each document's id" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // The ids of two segments, one added again in the second, and which
+    // documents are deleted.
+    const numbers = [2][3]u64{ .{ 0, 1, 3 }, .{ 4, 1, 5 } };
+    const gone = [2]u32{ 2, 0 };
+    const kept = [_]u64{ 0, 1, 1, 5 };
+    for (std.enums.values(IdKind)) |id_kind| {
+        var built: [2]std.ArrayList(u8) = @splat(.empty);
+        defer for (&built) |*b| b.deinit(gpa);
+        var held: [2]Held = undefined;
+        var deleted: [2]bitmap.Bitmap = undefined;
+        var opened: usize = 0;
+        defer for (held[0..opened], deleted[0..opened]) |*h, *d| {
+            h.deinit();
+            d.deinit(gpa);
+        };
+        var inputs: [2]merge.Input = undefined;
+        for (numbers, 0..) |of_segment, i| {
+            var docs: [3]Doc = undefined;
+            for (&docs, of_segment) |*d, number| d.* = .{ .id = number, .title = "alpha", .tag = "a".*, .n = number, .when = 0 };
+            built[i] = try build(gpa, id_kind, &docs, i);
+            deleted[i] = try .init(gpa, docs.len);
+            deleted[i].add(gone[i]);
+            held[i] = Held.open(tmp.dir, id_kind, built[i].items, i, docs.len, false) catch |err| {
+                deleted[i].deinit(gpa);
+                return err;
+            };
+            opened += 1;
+            inputs[i] = held[i].input(i, &deleted[i]);
+        }
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        try expect.equal(@as(u32, kept.len), try merge.merge(gpa, io, &schema, 255, &inputs, &out.writer, 2, null));
+        var merged = try Held.open(tmp.dir, id_kind, out.written(), 2, kept.len, false);
+        defer merged.deinit();
+        const seg = &merged.memory;
+        try expect.equal(id_kind, seg.idKind());
+        var id_buffer: [reference.id_bytes]u8 = undefined;
+        for (kept, 0..) |number, doc| try testing.expect(seg.idOf(@intCast(doc)).eql(reference.idOf(&id_buffer, id_kind, number)));
+        // The one added again leads to both its documents, the last first,
+        // and one deleted to none.
+        var walk = try seg.docsOf(reference.idOf(&id_buffer, id_kind, 1));
+        for ([_]u32{ 2, 1 }) |doc| try expect.equal(doc, walk.next().?);
+        try expect.equal(null, walk.next());
+        for ([_]u64{ 3, 4 }) |number| try expect.equal(null, try seg.docOf(reference.idOf(&id_buffer, id_kind, number)));
+    }
+}
+
+fn flipped(id_kind: IdKind, case: *shakedown.Case) anyerror!void {
     const s = case.source;
     const gpa = testing.allocator;
     var tmp = testing.tmpDir(.{});
@@ -182,7 +240,7 @@ fn flipped(_: void, case: *shakedown.Case) anyerror!void {
         const these = docs[start..][0..n];
         start += n;
         for (these) |*d| d.* = docOf(s);
-        var file = try build(gpa, these, 7 + i);
+        var file = try build(gpa, id_kind, these, 7 + i);
         defer file.deinit(gpa);
         if (i == damaged) {
             const e: files.Expected = .{ .kind = .segment, .segment = 7 + i };
@@ -196,7 +254,7 @@ fn flipped(_: void, case: *shakedown.Case) anyerror!void {
             const at = @intFromPtr(bytes.ptr) - @intFromPtr(file.items.ptr) + gen.intRange(s, usize, 0, bytes.len - 1);
             file.items[at] ^= @as(u8, 1) << gen.intRange(s, u3, 0, 7);
         }
-        held[i] = Held.open(tmp.dir, file.items, 7 + i, @intCast(n), true) catch |err| {
+        held[i] = Held.open(tmp.dir, id_kind, file.items, 7 + i, @intCast(n), true) catch |err| {
             // A stored block's table is read whole when the store opens.
             try expect.equal(error.Corrupt, err);
             try testing.expect(section == .store);
@@ -217,7 +275,9 @@ fn flipped(_: void, case: *shakedown.Case) anyerror!void {
 }
 
 test "a source with one bit of its postings or stored blocks changed refuses the merge, named" {
-    try shakedown.check(testing.allocator, {}, flipped, .{ .seed = 0x666c6970, .cases = 400 });
+    for (std.enums.values(IdKind)) |id_kind| {
+        try shakedown.check(testing.allocator, id_kind, flipped, .{ .seed = 0x666c6970, .cases = 400 });
+    }
 }
 
 const Size = merge.Policy.Size;

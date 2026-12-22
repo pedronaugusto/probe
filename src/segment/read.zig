@@ -16,6 +16,7 @@
 const std = @import("std");
 const Schema = @import("../Schema.zig");
 const IdKind = @import("../ids.zig").Kind;
+const IdKey = @import("../ids.zig").Key;
 const fst = @import("../encoding/fst.zig");
 const varint = @import("../encoding/varint.zig");
 const postings = @import("postings.zig");
@@ -73,6 +74,57 @@ const Lengths = struct {
     each: []const u8,
 };
 
+/// Each document's id, by doc, as the ids section holds them.
+const Ids = union(IdKind) {
+    /// A `u64` each, little endian.
+    integer: []const u8,
+    text: Text,
+
+    const Text = struct {
+        /// Where each document's id starts in `bytes`, and where the last
+        /// ends: a `u64` each, little endian, checked to rise from 0 and to
+        /// stay in `bytes`.
+        offsets: []const u8,
+        bytes: []const u8,
+
+        fn offset(t: Text, i: usize) u64 {
+            return std.mem.readInt(u64, t.offsets[i * 8 ..][0..8], .little);
+        }
+    };
+
+    /// The ids of `docs` documents at `at.*` in `body`, their kind first,
+    /// `at` moved past them.
+    fn parse(body: []const u8, at: *usize, docs: u32) error{Corrupt}!Ids {
+        const kind = std.enums.fromInt(IdKind, (try take(body, at, 1))[0]) orelse return error.Corrupt;
+        switch (kind) {
+            .integer => return .{ .integer = try take(body, at, @as(u64, docs) * 8) },
+            .text => {
+                var t: Text = .{ .offsets = try take(body, at, (@as(u64, docs) + 1) * 8), .bytes = "" };
+                if (t.offset(0) != 0) return error.Corrupt;
+                for (0..docs) |i| if (t.offset(i + 1) < t.offset(i)) return error.Corrupt;
+                t.bytes = try take(body, at, t.offset(docs));
+                return .{ .text = t };
+            },
+        }
+    }
+
+    /// The `n` bytes at `at.*` in `body`, `at` moved past them.
+    fn take(body: []const u8, at: *usize, n: u64) error{Corrupt}![]const u8 {
+        if (n > body.len - at.*) return error.Corrupt;
+        const out = body[at.*..][0..@intCast(n)];
+        at.* += out.len;
+        return out;
+    }
+
+    fn of(ids: Ids, doc: u32) IdKey {
+        const i: usize = doc;
+        return switch (ids) {
+            .integer => |column| .{ .integer = std.mem.readInt(u64, column[i * 8 ..][0..8], .little) },
+            .text => |t| .{ .text = t.bytes[@intCast(t.offset(i))..@intCast(t.offset(i + 1))] },
+        };
+    }
+};
+
 /// A segment read back, borrowing its bodies and its sources.
 pub const Segment = struct {
     schema: []const Schema.Field,
@@ -85,7 +137,7 @@ pub const Segment = struct {
     /// By place; a field that is not numeric has none.
     columns: []?columns.Column,
     stored: store.Store,
-    id_column: []const u8,
+    ids: Ids,
     /// Each document added after another with its id, and that one: pairs
     /// of `u32`, rising by the first.
     earlier: []const u8,
@@ -98,17 +150,12 @@ pub const Segment = struct {
     pub fn parse(gpa: Allocator, io: Io, bodies: Bodies, schema: []const Schema.Field, max_block: u32) (Error || Allocator.Error)!Segment {
         var at: usize = 0;
         const docs: u32 = @intCast(try varint.readAtMost(bodies.ids, &at, std.math.maxInt(u32)));
-        if (at == bodies.ids.len or bodies.ids[at] != @backingInt(IdKind.integer)) return error.Corrupt;
-        at += 1;
-        const column_bytes = @as(usize, docs) * 8;
-        if (column_bytes > bodies.ids.len - at) return error.Corrupt;
-        const id_column = bodies.ids[at..][0..column_bytes];
-        at += column_bytes;
+        const ids: Ids = try .parse(bodies.ids, &at, docs);
         const earlier_count = try varint.readAtMost(bodies.ids, &at, docs);
         const earlier_bytes: usize = @intCast(earlier_count * 8);
         if (earlier_bytes > bodies.ids.len - at) return error.Corrupt;
         const earlier = bodies.ids[at..][0..earlier_bytes];
-        try checkEarlier(earlier, id_column, docs);
+        try checkEarlier(earlier, ids, docs);
         const id_map = try fst.Fst.parse(bodies.ids[at + earlier_bytes ..]);
         if (id_map.keys > docs) return error.Corrupt;
 
@@ -133,7 +180,7 @@ pub const Segment = struct {
             .lengths = lengths,
             .columns = cols,
             .stored = stored,
-            .id_column = id_column,
+            .ids = ids,
             .earlier = earlier,
             .id_map = id_map,
         };
@@ -228,22 +275,26 @@ pub const Segment = struct {
         return s.lengths[place].?.total;
     }
 
-    /// `doc`'s id.
-    pub fn idOf(s: *const Segment, doc: u32) u64 {
-        return std.mem.readInt(u64, s.id_column[@as(usize, doc) * 8 ..][0..8], .little);
+    /// What the documents' ids are.
+    pub fn idKind(s: *const Segment) IdKind {
+        return s.ids;
+    }
+
+    /// `doc`'s id; a text is the segment's, valid as long as it is.
+    pub fn idOf(s: *const Segment, doc: u32) IdKey {
+        return s.ids.of(doc);
     }
 
     /// The last document added with `id`, or null when none was.
-    pub fn docOf(s: *const Segment, id: u64) error{Corrupt}!?u32 {
+    pub fn docOf(s: *const Segment, id: IdKey) error{Corrupt}!?u32 {
         var key: [8]u8 = undefined;
-        std.mem.writeInt(u64, &key, id, .big);
-        const doc = try s.id_map.get(&key) orelse return null;
-        if (doc >= s.docs or s.idOf(@intCast(doc)) != id) return error.Corrupt;
+        const doc = try s.id_map.get(id.bytes(&key)) orelse return null;
+        if (doc >= s.docs or !s.idOf(@intCast(doc)).eql(id)) return error.Corrupt;
         return @intCast(doc);
     }
 
     /// Every document added with `id`, the last first.
-    pub fn docsOf(s: *const Segment, id: u64) error{Corrupt}!DocsOf {
+    pub fn docsOf(s: *const Segment, id: IdKey) error{Corrupt}!DocsOf {
         return .{ .segment = s, .doc = try s.docOf(id) };
     }
 
@@ -276,14 +327,14 @@ pub const DocsOf = struct {
 /// The pairs of documents added one after another with an id: rising by
 /// the later, each inside the segment, the earlier before it and of the
 /// same id. So a walk from an id's last document back ends.
-fn checkEarlier(earlier: []const u8, id_column: []const u8, docs: u32) error{Corrupt}!void {
+fn checkEarlier(earlier: []const u8, ids: Ids, docs: u32) error{Corrupt}!void {
     var last: ?u32 = null;
     for (0..earlier.len / 8) |i| {
         const doc = std.mem.readInt(u32, earlier[i * 8 ..][0..4], .little);
         const prev = std.mem.readInt(u32, earlier[i * 8 + 4 ..][0..4], .little);
         if (last) |l| if (doc <= l) return error.Corrupt;
         if (doc >= docs or prev >= doc) return error.Corrupt;
-        if (!std.mem.eql(u8, id_column[@as(usize, doc) * 8 ..][0..8], id_column[@as(usize, prev) * 8 ..][0..8])) return error.Corrupt;
+        if (!ids.of(doc).eql(ids.of(prev))) return error.Corrupt;
         last = doc;
     }
 }

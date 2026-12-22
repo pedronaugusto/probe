@@ -9,16 +9,52 @@
 //!
 //! A phrase is matched by trying every chain of positions from each start,
 //! where the search takes the first far enough each time.
+//!
+//! A model numbers its documents' ids, and `idOf` gives each number's id of
+//! either kind, so every property holds a segment, a merge, a writer and a
+//! query to the same model whichever the ids are.
 const std = @import("std");
 const query = @import("../query.zig");
 const Tree = query.Tree;
 const exec = query.exec;
 const bm25 = @import("../bm25.zig");
 const Schema = @import("../Schema.zig");
+const external = @import("../ids.zig");
 const spectra = @import("spectra");
 
 const Allocator = std.mem.Allocator;
 const Node = Tree.Node;
+
+/// What half the text ids start with: longer than any term, so those ids
+/// are alike in a term's bytes.
+const long = "notes/" ++ @as([300]u8, @splat('d')) ++ "/";
+const short = "notes/";
+
+/// The longest id `idOf` gives, in bytes.
+pub const id_bytes = long.len + 20;
+
+/// The id of `kind` a model numbers `number`, a text written into `buffer`:
+/// 0 is the empty text, an odd number a long one, and no two are the same.
+pub fn idOf(buffer: *[id_bytes]u8, kind: external.Kind, number: u64) external.Key {
+    return switch (kind) {
+        .integer => .{ .integer = number },
+        .text => .{
+            .text = if (number == 0) "" else std.mem.print(buffer, "{s}{d}", .{ if (number % 2 == 1) long else short, number }) catch unreachable, // unreachable: a u64 is twenty digits at most
+        },
+    };
+}
+
+/// The number `idOf` gave `id` for.
+pub fn numberOf(id: external.Key) std.fmt.ParseIntError!u64 {
+    switch (id) {
+        .integer => |number| return number,
+        .text => |text| {
+            if (text.len == 0) return 0;
+            const digits = std.mem.cutPrefix(u8, text, long) orelse std.mem.cutPrefix(u8, text, short) orelse return error.InvalidCharacter;
+            return std.fmt.parseInt(u64, digits, 10);
+        },
+    }
+}
 
 pub const Token = struct { term: []const u8, position: u32 };
 

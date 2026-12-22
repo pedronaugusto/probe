@@ -8,6 +8,7 @@ const Writer = @import("Writer.zig");
 const Reader = @import("Reader.zig");
 const Schema = @import("Schema.zig");
 const segment = @import("segment.zig");
+const reference = @import("testing/reference.zig");
 
 const testing = std.testing;
 const expect = @import("shakedown").expect;
@@ -18,7 +19,7 @@ const schema = [_]Schema.Field{
     .{ .name = "serial", .kind = .keyword, .stored = true },
 };
 
-/// A document: its id and the serial that tells it apart.
+/// A document: its id, as `reference.idOf` numbers it, and the serial that tells it apart.
 pub const Doc = struct { id: u64, serial: u32 };
 
 pub fn lessThan(_: void, a: Doc, b: Doc) bool {
@@ -38,7 +39,7 @@ pub fn holds(r: *const Reader, read_io: std.Io, gpa: std.mem.Allocator, out: *st
             if (s.isDeleted(doc)) continue;
             var values: [1]segment.store.Value = undefined;
             try seg.storedOf(read_io, gpa, doc, &buffer, &values);
-            try out.append(gpa, .{ .id = seg.idOf(doc), .serial = try std.fmt.parseInt(u32, values[0].bytes, 10) });
+            try out.append(gpa, .{ .id = try reference.numberOf(seg.idOf(doc)), .serial = try std.fmt.parseInt(u32, values[0].bytes, 10) });
         }
     }
     std.mem.sortUnstable(Doc, out.items, {}, lessThan);
@@ -59,7 +60,7 @@ pub fn expectHolds(r: *const Reader, want: []const Doc) !void {
 fn add(w: *Writer, id: u64, serial: u32) !void {
     var serial_text: [10]u8 = undefined;
     const values = [_]segment.write.Value{ .{ .text = "alpha" }, .{ .keyword = try std.mem.print(&serial_text, "{d}", .{serial}) } };
-    try w.add(io, .{ .id = id, .values = &values });
+    try w.add(io, .{ .id = .{ .integer = id }, .values = &values });
 }
 
 test "a directory with no commit has no snapshot" {

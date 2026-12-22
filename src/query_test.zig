@@ -77,7 +77,7 @@ fn add(w: *Writer, v: Version, serial: usize, update: bool) !void {
     var serial_buffer: [20]u8 = undefined;
     const serial_text = try std.mem.print(&serial_buffer, "{d}", .{serial});
     const values = [_]segment.write.Value{ .{ .text = v.body }, .{ .text = v.title }, .{ .keyword = v.tag }, .{ .numeric = v.n }, .{ .keyword = serial_text } };
-    const doc: segment.write.Document = .{ .id = v.id, .values = &values };
+    const doc: segment.write.Document = .{ .id = .{ .integer = v.id }, .values = &values };
     if (update) try w.update(io, doc) else try w.add(io, doc);
 }
 
@@ -608,7 +608,7 @@ fn damagedSegment(_: void, case: *shakedown.Case) anyerror!void {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    var builder: segment.write.Builder = try .init(gpa, &schema, 255);
+    var builder: segment.write.Builder = try .init(gpa, &schema, .integer, 255);
     defer builder.deinit();
     const common = words[gen.intRange(s, usize, 0, words.len - 1)];
     for (0..gen.intRange(s, usize, 1, 500)) |d| {
@@ -620,7 +620,7 @@ fn damagedSegment(_: void, case: *shakedown.Case) anyerror!void {
             .{ .numeric = gen.intRange(s, u64, 0, 1500) },
             .{ .keyword = try std.mem.print(&serial_buffer, "{d}", .{d}) },
         };
-        _ = try builder.add(.{ .id = d, .values = &values });
+        _ = try builder.add(.{ .id = .{ .integer = d }, .values = &values });
     }
     var clean = try builder.finish(1);
     defer clean.deinit(gpa);

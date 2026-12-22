@@ -169,7 +169,7 @@ fn segmentOf(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, 
         if (p.number() == entry.number and p.held.get().from == .file) break p;
     } else null;
     var held: Held.Handle = if (before) |p| p.held.retain() else held: {
-        var o = Opened.open(gpa, io, dir, schema, entry, options.max_block) catch |err| {
+        var o = Opened.open(gpa, io, dir, schema, .integer, entry, options.max_block) catch |err| {
             committed.Failed.segmentOf(options.failed, entry);
             return found(err);
         };

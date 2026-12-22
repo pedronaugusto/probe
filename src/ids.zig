@@ -2,6 +2,7 @@
 //! segment, and the id the program gives each document.
 //!
 //! This file is internal. `probe.zig` is the package.
+const std = @import("std");
 const aegis = @import("aegis");
 
 /// The domain of `DocId`: places in one segment.
@@ -25,4 +26,30 @@ pub const Kind = enum(u8) {
     integer = 0,
     /// A text each, any bytes.
     text = 1,
+};
+
+/// A document's id as its segment holds it.
+pub const Key = union(Kind) {
+    integer: u64,
+    text: []const u8,
+
+    pub fn eql(a: Key, b: Key) bool {
+        return switch (a) {
+            .integer => |n| b == .integer and b.integer == n,
+            .text => |t| b == .text and std.mem.eql(u8, b.text, t),
+        };
+    }
+
+    /// The bytes a segment's map of ids knows `k` by, which order as the
+    /// ids do: an integer's eight, big endian, written into `buffer`, or
+    /// the text itself.
+    pub fn bytes(k: Key, buffer: *[8]u8) []const u8 {
+        switch (k) {
+            .integer => |n| {
+                std.mem.writeInt(u64, buffer, n, .big);
+                return buffer;
+            },
+            .text => |t| return t,
+        }
+    }
 };

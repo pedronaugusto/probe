@@ -178,7 +178,7 @@ pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, o
         try w.live.ensureTotalCapacity(gpa, m.segments.len);
         for (m.segments) |entry| {
             var held: Held.Handle = held: {
-                var opened = Opened.open(gpa, io, dir, schema, entry, options.max_block) catch |err| {
+                var opened = Opened.open(gpa, io, dir, schema, .integer, entry, options.max_block) catch |err| {
                     committed.Failed.segmentOf(options.failed, entry);
                     return err;
                 };
@@ -252,7 +252,7 @@ pub fn reader(w: *const Writer) Allocator.Error!Reader {
 
 /// Adds `doc`, a value for each field of the schema.
 pub fn add(w: *Writer, io: Io, doc: write.Document) AddError!void {
-    if (w.building == null) w.building = try .init(w.gpa, w.schema, w.options.term_bytes);
+    if (w.building == null) w.building = try .init(w.gpa, w.schema, .integer, w.options.term_bytes);
     _ = try w.building.?.add(doc);
     for (doc.values) |v| w.building_bytes += switch (v) {
         .text, .keyword => |bytes| bytes.len,
@@ -264,7 +264,7 @@ pub fn add(w: *Writer, io: Io, doc: write.Document) AddError!void {
 /// Deletes every document of `id` added before it.
 pub fn delete(w: *Writer, id: u64) AddError!void {
     for (w.live.items) |*l| {
-        var docs = try l.segmentOf().docsOf(id);
+        var docs = try l.segmentOf().docsOf(.{ .integer = id });
         while (docs.next()) |doc| try l.delete(w.gpa, doc);
     }
     if (w.building) |b| if (b.docs > 0) try w.buffered.append(w.gpa, .{ .id = id, .upto = b.docs });
@@ -272,7 +272,7 @@ pub fn delete(w: *Writer, id: u64) AddError!void {
 
 /// Deletes every document of `doc`'s id, then adds `doc`.
 pub fn update(w: *Writer, io: Io, doc: write.Document) AddError!void {
-    try w.delete(doc.id);
+    try w.delete(doc.id.integer);
     try w.add(io, doc);
 }
 
@@ -304,7 +304,7 @@ pub fn refresh(w: *Writer, io: Io) AddError!void {
     var live: Live = .{ .number = number, .docs = b.docs, .held = held, .committed = false };
     errdefer if (live.deleted) |*d| d.deinit(w.gpa);
     for (w.buffered.items) |d| {
-        var docs = try seg.docsOf(d.id);
+        var docs = try seg.docsOf(.{ .integer = d.id });
         while (docs.next()) |doc| if (doc < d.upto) try live.delete(w.gpa, doc);
     }
     try w.live.append(w.gpa, live);
@@ -400,7 +400,7 @@ pub fn commit(w: *Writer, io: Io) CommitError!u64 {
 /// Segment `number`, of `docs` documents, held from its committed file.
 fn reopened(w: *const Writer, io: Io, number: u64, docs: u32) Opened.OpenError!Held.Handle {
     const entry: Manifest.Segment = .{ .number = number, .docs = docs };
-    var opened = try Opened.open(w.gpa, io, w.dir.get(), w.schema, entry, w.options.max_block);
+    var opened = try Opened.open(w.gpa, io, w.dir.get(), w.schema, .integer, entry, w.options.max_block);
     errdefer opened.deinit(w.gpa, io);
     return .create(w.gpa, .{ .gpa = w.gpa, .io = io, .number = number, .docs = docs, .from = .{ .file = opened } });
 }

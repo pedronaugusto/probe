@@ -15,6 +15,7 @@
 const std = @import("std");
 const aegis = @import("aegis");
 const Schema = @import("Schema.zig");
+const IdKind = @import("ids.zig").Kind;
 const Manifest = @import("Manifest.zig");
 const layer = @import("segment.zig");
 
@@ -42,9 +43,10 @@ bytes: u64,
 whole: [whole_sections.len][]u8,
 segment: layer.read.Segment,
 
-/// Opens the segment `entry` names in `dir`, of documents of `schema`, its
-/// stored blocks decoding to at most `max_block` bytes each.
-pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, entry: Manifest.Segment, max_block: u32) OpenError!Opened {
+/// Opens the segment `entry` names in `dir`, of documents of `schema` whose
+/// ids are `id_kind`, its stored blocks decoding to at most `max_block`
+/// bytes each. One that holds ids of another kind is not the manifest's.
+pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, id_kind: IdKind, entry: Manifest.Segment, max_block: u32) OpenError!Opened {
     var o: Opened = undefined;
     // Read through the handle itself: its owner binds where it is first
     // used, and the segment is used where it is moved to.
@@ -80,7 +82,7 @@ pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, e
         error.ReadFailed => error.ReadFailed,
         error.Canceled => error.Canceled,
     };
-    if (o.segment.docs != entry.docs) {
+    if (o.segment.docs != entry.docs or o.segment.idKind() != id_kind) {
         o.segment.deinit(gpa);
         return error.Corrupt;
     }

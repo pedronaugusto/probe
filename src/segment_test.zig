@@ -1,7 +1,7 @@
 //! A segment written from documents and read back, against a model built
 //! from the same analysis: every term's postings, positions and offsets,
 //! every document's lengths and id, the last document of each id, and terms
-//! the segment does not hold.
+//! the segment does not hold; with ids of either kind.
 const std = @import("std");
 const shakedown = @import("shakedown");
 const segment = @import("segment.zig");
@@ -10,6 +10,8 @@ const Pipeline = @import("analysis.zig").Pipeline;
 const Files = @import("sources_test.zig").Files;
 const Opened = @import("Opened.zig");
 const varint = @import("encoding/varint.zig");
+const IdKind = @import("ids.zig").Kind;
+const reference = @import("testing/reference.zig");
 
 const testing = std.testing;
 const expect = @import("shakedown").expect;
@@ -50,6 +52,7 @@ const Model = struct {
     arena: std.heap.ArenaAllocator,
     fields: [max_fields]ModelField = @splat(.empty),
     lengths: [max_fields][max_docs]u32 = undefined,
+    /// Each document's id, as `reference.idOf` numbers it.
     ids: [max_docs]u64 = undefined,
     numbers: [max_fields][max_docs]u64 = undefined,
     /// Each document's stored values, in order of the stored fields.
@@ -85,7 +88,11 @@ fn schemaOf(s: *shakedown.Source, out: *[max_fields]Schema.Field) []Schema.Field
     return out[0..n];
 }
 
-fn againstModel(files: *Files, case: *shakedown.Case) anyerror!void {
+/// Where a case puts its files, and what its documents' ids are.
+const Setting = struct { files: *Files, id_kind: IdKind };
+
+fn againstModel(setting: Setting, case: *shakedown.Case) anyerror!void {
+    const files = setting.files;
     defer files.close();
     const s = case.source;
     const gpa = testing.allocator;
@@ -94,7 +101,7 @@ fn againstModel(files: *Files, case: *shakedown.Case) anyerror!void {
     const term_bytes: u16 = if (gen.intRange(s, u8, 0, 4) == 0) gen.intRange(s, u16, 1, 4) else 255;
     var model: Model = .{ .arena = .init(gpa) };
     defer model.arena.deinit();
-    var builder: write.Builder = try .init(gpa, schema, term_bytes);
+    var builder: write.Builder = try .init(gpa, schema, setting.id_kind, term_bytes);
     defer builder.deinit();
 
     const docs = if (gen.boolean(s)) gen.intRange(s, u32, 120, max_docs) else gen.intRange(s, u32, 0, 20);
@@ -141,13 +148,14 @@ fn againstModel(files: *Files, case: *shakedown.Case) anyerror!void {
             kept += 1;
         }
         model.ids[doc] = gen.intRange(s, u64, 0, 2 * docs);
-        try expect.equal(doc, try builder.add(.{ .id = model.ids[doc], .values = values[0..schema.len] }));
+        var id_buffer: [reference.id_bytes]u8 = undefined;
+        try expect.equal(doc, try builder.add(.{ .id = reference.idOf(&id_buffer, setting.id_kind, model.ids[doc]), .values = values[0..schema.len] }));
     }
 
     const segment_number = gen.int(s, u64);
     var out = try builder.finish(segment_number);
     defer out.deinit(gpa);
-    var held = try Held.open(files, s, out.items, segment_number, schema, docs);
+    var held = try Held.open(setting, s, out.items, segment_number, schema, docs);
     defer held.deinit();
     const seg = held.segmentOf();
     try expect.equal(docs, seg.docs);
@@ -174,7 +182,7 @@ fn againstModel(files: *Files, case: *shakedown.Case) anyerror!void {
             for (0..docs) |d| try expect.equal(model.numbers[p][d], try cursor.get(@intCast(d)));
         }
     }
-    try expectIds(seg, model.ids[0..docs]);
+    try expectIds(seg, setting.id_kind, model.ids[0..docs]);
 
     // Each document's stored values.
     var stored: usize = 0;
@@ -193,16 +201,19 @@ fn againstModel(files: *Files, case: *shakedown.Case) anyerror!void {
 
 /// Each document's id, each id's last document, and every document of an
 /// id, the last first.
-fn expectIds(seg: *const segment.read.Segment, ids: []const u64) !void {
+fn expectIds(seg: *const segment.read.Segment, id_kind: IdKind, ids: []const u64) !void {
     const docs = ids.len;
+    try expect.equal(id_kind, seg.idKind());
+    var id_buffer: [reference.id_bytes]u8 = undefined;
     for (0..docs) |d| {
-        try expect.equal(ids[d], seg.idOf(@intCast(d)));
+        const id = reference.idOf(&id_buffer, id_kind, ids[d]);
+        try testing.expect(id.eql(seg.idOf(@intCast(d))));
         var last: u32 = @intCast(d);
         for (d + 1..docs) |later| if (ids[later] == ids[d]) {
             last = @intCast(later);
         };
-        try expect.equal(last, (try seg.docOf(ids[d])).?);
-        var walk = try seg.docsOf(ids[d]);
+        try expect.equal(last, (try seg.docOf(id)).?);
+        var walk = try seg.docsOf(id);
         var want = docs;
         while (want > 0) {
             want -= 1;
@@ -210,7 +221,10 @@ fn expectIds(seg: *const segment.read.Segment, ids: []const u64) !void {
         }
         try expect.equal(null, walk.next());
     }
-    if (docs == 0) try expect.equal(null, try seg.docOf(7));
+    // An id no document has: past every number drawn, and a text that is
+    // the start of others.
+    try expect.equal(null, try seg.docOf(reference.idOf(&id_buffer, id_kind, 2 * max_docs + 1)));
+    if (id_kind == .text) try expect.equal(null, try seg.docOf(.{ .text = "notes/" }));
 }
 
 /// The bodies of the files `out` holds: those held in memory checked whole;
@@ -222,13 +236,13 @@ const Held = union(enum) {
     memory: segment.read.Segment,
     disk: Opened,
 
-    fn open(files: *Files, s: *shakedown.Source, file: []const u8, number: u64, schema: []const Schema.Field, docs: u32) !Held {
+    fn open(setting: Setting, s: *shakedown.Source, file: []const u8, number: u64, schema: []const Schema.Field, docs: u32) !Held {
         const gpa = testing.allocator;
         if (gen.boolean(s)) {
             var name_buffer: [segment_files.max_name_bytes]u8 = undefined;
             const name = segment_files.name(&name_buffer, number, .segment, 0);
-            try files.tmp.dir.writeFile(io, .{ .sub_path = name, .data = file });
-            return .{ .disk = try Opened.open(gpa, io, files.tmp.dir, schema, .{ .number = number, .docs = docs }, 1 << 20) };
+            try setting.files.tmp.dir.writeFile(io, .{ .sub_path = name, .data = file });
+            return .{ .disk = try Opened.open(gpa, io, setting.files.tmp.dir, schema, setting.id_kind, .{ .number = number, .docs = docs }, 1 << 20) };
         }
         const e: segment_files.Expected = .{ .kind = .segment, .segment = number };
         return .{ .memory = try segment.read.Segment.parse(gpa, io, segment.read.inMemory(try e.checkSegment(.init(file))), schema, 1 << 20) };
@@ -277,7 +291,9 @@ fn expectPostings(r: *segment.read.TermReader, want: []const ModelPosting, f: Sc
 test "a segment reads back as its documents: postings, positions, offsets, lengths and ids" {
     var files: Files = .init();
     defer files.deinit();
-    try shakedown.check(testing.allocator, &files, againstModel, .{ .seed = 0x7365676d, .cases = 200 });
+    for (std.enums.values(IdKind)) |id_kind| {
+        try shakedown.check(testing.allocator, Setting{ .files = &files, .id_kind = id_kind }, againstModel, .{ .seed = 0x7365676d, .cases = 200 });
+    }
 }
 
 fn anyBodies(files: *Files, case: *shakedown.Case) anyerror!void {
@@ -321,6 +337,113 @@ test "fuzz: any bodies are refused as a segment, or read within it" {
     try shakedown.check(testing.allocator, &files, anyBodies, .{ .seed = 0x66757a7a, .cases = 3000 });
 }
 
+fn damagedIds(id_kind: IdKind, case: *shakedown.Case) anyerror!void {
+    const s = case.source;
+    const gpa = testing.allocator;
+    const schema = [_]Schema.Field{.{ .name = "k", .kind = .keyword }};
+    var builder: write.Builder = try .init(gpa, &schema, id_kind, 255);
+    defer builder.deinit();
+    const docs = gen.intRange(s, u32, 1, 12);
+    for (0..docs) |_| {
+        var id_buffer: [reference.id_bytes]u8 = undefined;
+        _ = try builder.add(.{ .id = reference.idOf(&id_buffer, id_kind, gen.intRange(s, u64, 0, 9)), .values = &.{.{ .keyword = "a" }} });
+    }
+    var out = try builder.finish(1);
+    defer out.deinit(gpa);
+    const e: segment_files.Expected = .{ .kind = .segment, .segment = 1 };
+    var bodies = segment.read.inMemory(try e.checkSegment(.init(out.items)));
+    const ids = try gpa.dupe(u8, bodies.ids);
+    defer gpa.free(ids);
+    // The first bytes hold the count, the kind and the ids or where each
+    // text starts; the last, the map of the ids.
+    const last = if (gen.boolean(s)) @min(ids.len, 2 + 13 * 8) - 1 else ids.len - 1;
+    for (0..gen.intRange(s, usize, 1, 3)) |_| ids[gen.intRange(s, usize, 0, last)] ^= gen.intRange(s, u8, 1, 255);
+    bodies.ids = ids[0..if (gen.intRange(s, u8, 0, 3) == 0) gen.intRange(s, usize, 0, ids.len) else ids.len];
+    var seg = segment.read.Segment.parse(gpa, io, bodies, &schema, 1 << 20) catch |err| {
+        try expect.equal(error.Corrupt, err);
+        return;
+    };
+    defer seg.deinit(gpa);
+    for (0..seg.docs) |d| {
+        const id = seg.idOf(@intCast(d));
+        // A text lies in the section, whatever its offsets were made.
+        if (id == .text and id.text.len > 0) {
+            const at = @intFromPtr(id.text.ptr) - @intFromPtr(ids.ptr);
+            try testing.expect(at + id.text.len <= bodies.ids.len);
+        }
+        var walk = seg.docsOf(id) catch continue;
+        var before: ?u32 = null;
+        while (walk.next()) |doc| {
+            try testing.expect(doc < seg.docs and (before == null or doc < before.?));
+            try testing.expect(seg.idOf(doc).eql(id));
+            before = doc;
+        }
+    }
+}
+
+test "fuzz: a segment whose ids are damaged is refused, or gives ids and their documents within it" {
+    for (std.enums.values(IdKind)) |id_kind| {
+        try shakedown.check(testing.allocator, id_kind, damagedIds, .{ .seed = 0x6964_6964, .cases = 2000 });
+    }
+}
+
+test "text ids whose offsets start past 0, fall, or pass the bytes are refused" {
+    const gpa = testing.allocator;
+    const schema = [_]Schema.Field{.{ .name = "k", .kind = .keyword }};
+    var builder: write.Builder = try .init(gpa, &schema, .text, 255);
+    defer builder.deinit();
+    for ([_][]const u8{ "ab", "", "cde" }) |id| _ = try builder.add(.{ .id = .{ .text = id }, .values = &.{.{ .keyword = "a" }} });
+    var out = try builder.finish(1);
+    defer out.deinit(gpa);
+    const e: segment_files.Expected = .{ .kind = .segment, .segment = 1 };
+    var bodies = segment.read.inMemory(try e.checkSegment(.init(out.items)));
+    // The ids body: 3, their kind, the offsets 0, 2, 2 and 5, "abcde".
+    const ids = try gpa.dupe(u8, bodies.ids);
+    defer gpa.free(ids);
+    bodies.ids = ids;
+    const offsets = 2;
+    try testing.expectEqualStrings("abcde", ids[offsets + 4 * 8 ..][0..5]);
+    var seg = try segment.read.Segment.parse(gpa, io, bodies, &schema, 1 << 20);
+    for ([_][]const u8{ "ab", "", "cde" }, 0..) |id, doc| {
+        try testing.expectEqualStrings(id, seg.idOf(@intCast(doc)).text);
+        try expect.equal(@as(u32, @intCast(doc)), (try seg.docOf(.{ .text = id })).?);
+    }
+    seg.deinit(gpa);
+    const Lie = struct { offset: usize, value: u64 };
+    for ([_]Lie{
+        .{ .offset = 0, .value = 1 },
+        // Falling, at the second or at the last.
+        .{ .offset = 1, .value = 3 },
+        .{ .offset = 3, .value = 1 },
+        // Past the bytes.
+        .{ .offset = 3, .value = ids.len },
+        .{ .offset = 3, .value = std.math.maxInt(u64) },
+    }) |lie| {
+        const at = ids[offsets + lie.offset * 8 ..][0..8];
+        const kept = at.*;
+        std.mem.writeInt(u64, at, lie.value, .little);
+        try expect.failure(error.Corrupt, segment.read.Segment.parse(gpa, io, bodies, &schema, 1 << 20));
+        at.* = kept;
+    }
+}
+
+test "a segment whose ids are of another kind than asked is refused when opened" {
+    const gpa = testing.allocator;
+    var files: Files = .init();
+    defer files.deinit();
+    const schema = [_]Schema.Field{.{ .name = "k", .kind = .keyword }};
+    var builder: write.Builder = try .init(gpa, &schema, .text, 255);
+    defer builder.deinit();
+    _ = try builder.add(.{ .id = .{ .text = "a" }, .values = &.{.{ .keyword = "a" }} });
+    var out = try builder.finish(3);
+    defer out.deinit(gpa);
+    var name_buffer: [segment_files.max_name_bytes]u8 = undefined;
+    try files.tmp.dir.writeFile(io, .{ .sub_path = segment_files.name(&name_buffer, 3, .segment, 0), .data = out.items });
+    try expect.failure(error.Corrupt, Opened.open(gpa, io, files.tmp.dir, &schema, .integer, .{ .number = 3, .docs = 1 }, 1 << 20));
+    var opened = try Opened.open(gpa, io, files.tmp.dir, &schema, .text, .{ .number = 3, .docs = 1 }, 1 << 20);
+    opened.deinit(gpa, io);
+}
+
 test "a length is bounded by the bytes after it, not by those before it is read" {
     // A length that the bytes after it hold exactly.
     const bytes = [_]u8{ 2, 0xaa, 0xbb, 3, 0xcc, 0xdd };
@@ -334,9 +457,9 @@ test "a length is bounded by the bytes after it, not by those before it is read"
 test "an id's earlier documents that lie are refused: one not before its later, of another id, or out of order" {
     const gpa = testing.allocator;
     const schema = [_]Schema.Field{.{ .name = "k", .kind = .keyword }};
-    var builder: write.Builder = try .init(gpa, &schema, 255);
+    var builder: write.Builder = try .init(gpa, &schema, .integer, 255);
     defer builder.deinit();
-    for ([_]u64{ 5, 5, 9, 5 }) |id| _ = try builder.add(.{ .id = id, .values = &.{.{ .keyword = "a" }} });
+    for ([_]u64{ 5, 5, 9, 5 }) |id| _ = try builder.add(.{ .id = .{ .integer = id }, .values = &.{.{ .keyword = "a" }} });
     var out = try builder.finish(1);
     defer out.deinit(gpa);
     const e: segment_files.Expected = .{ .kind = .segment, .segment = 1 };
@@ -349,7 +472,7 @@ test "an id's earlier documents that lie are refused: one not before its later, 
     try expect.equal(@as(u8, 2), ids[pairs - 1]);
     bodies.ids = ids;
     var seg = try segment.read.Segment.parse(gpa, io, bodies, &schema, 1 << 20);
-    var walk = try seg.docsOf(5);
+    var walk = try seg.docsOf(.{ .integer = 5 });
     for ([_]u32{ 3, 1, 0 }) |want| try expect.equal(want, walk.next().?);
     try expect.equal(null, walk.next());
     seg.deinit(gpa);
@@ -379,9 +502,9 @@ test "an id's earlier documents that lie are refused: one not before its later, 
 test "an ids section whose kind is none there is, or cut before it, is refused" {
     const gpa = testing.allocator;
     const schema = [_]Schema.Field{.{ .name = "k", .kind = .keyword }};
-    var builder: write.Builder = try .init(gpa, &schema, 255);
+    var builder: write.Builder = try .init(gpa, &schema, .integer, 255);
     defer builder.deinit();
-    _ = try builder.add(.{ .id = 5, .values = &.{.{ .keyword = "a" }} });
+    _ = try builder.add(.{ .id = .{ .integer = 5 }, .values = &.{.{ .keyword = "a" }} });
     var out = try builder.finish(1);
     defer out.deinit(gpa);
     const e: segment_files.Expected = .{ .kind = .segment, .segment = 1 };
@@ -404,9 +527,9 @@ test "a segment whose ids are damaged on disk is refused when opened, by their c
     var files: Files = .init();
     defer files.deinit();
     const schema = [_]Schema.Field{.{ .name = "k", .kind = .keyword }};
-    var builder: write.Builder = try .init(gpa, &schema, 255);
+    var builder: write.Builder = try .init(gpa, &schema, .integer, 255);
     defer builder.deinit();
-    _ = try builder.add(.{ .id = 1, .values = &.{.{ .keyword = "a" }} });
+    _ = try builder.add(.{ .id = .{ .integer = 1 }, .values = &.{.{ .keyword = "a" }} });
     var out = try builder.finish(3);
     defer out.deinit(gpa);
     // A byte of the one document's id, past the count and the kind: its
@@ -416,5 +539,5 @@ test "a segment whose ids are damaged on disk is refused when opened, by their c
     out.items[@intFromPtr(ids.ptr) - @intFromPtr(out.items.ptr) + 2] ^= 0xff;
     var name_buffer: [segment_files.max_name_bytes]u8 = undefined;
     try files.tmp.dir.writeFile(io, .{ .sub_path = segment_files.name(&name_buffer, 3, .segment, 0), .data = out.items });
-    try expect.failure(error.Corrupt, Opened.open(gpa, io, files.tmp.dir, &schema, .{ .number = 3, .docs = 1 }, 1 << 20));
+    try expect.failure(error.Corrupt, Opened.open(gpa, io, files.tmp.dir, &schema, .integer, .{ .number = 3, .docs = 1 }, 1 << 20));
 }
