@@ -61,6 +61,12 @@ std.debug.assert(std.mem.eql(u8, stored.level, "ERR"));
 ```
 <!-- END GENERATED -->
 
+A document's id is a `u64`, an aegis id of `u64`, or a text: `.id = .path` names any
+`[]const u8` field, `w.update(io, .{ .path = "notes/zig.md", .body = body })` replaces the
+documents of that path, and `w.delete("notes/old.md")` deletes them. A text id is exact at any
+length up to `Limits.id_bytes` (4096), however its field is indexed; to search by it, declare
+the field a `.keyword` too. A hit's id lives until `Hits.deinit`, after the reader too.
+
 Built so far: the analysis of text into terms, the segment files, the writer with its commits
 and tiered merges, snapshots, queries (terms, phrases with slop, prefixes, regex terms, numeric ranges, and,
 or, not and boosts, from the query language or built in code) ranked by BM25 with block-max
@@ -94,8 +100,9 @@ before the writer began.
 
 probe is 0.x and tracks Zig 0.17.x. A breaking change comes only in a minor release (0.1 to
 0.2), with a CHANGELOG entry saying what changed and what to write instead; a patch release
-never breaks. Each file of an index records its format, and a build refuses a format newer
-than it reads as `VersionTooNew`.
+never breaks. Each file of an index records its format. A build refuses a format newer than
+it reads as `VersionTooNew`, and an older one as `VersionTooOld`: that index is built again
+from its documents.
 
 ## Licence
 

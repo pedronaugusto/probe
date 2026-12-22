@@ -10,7 +10,7 @@ In:
 
 - Text fields (analyzed, with positions and optionally byte offsets), keyword fields (exact terms),
   numeric fields (`u64`, `i64`, aegis instants: columns for range filters and sorting), an external id
-  per document, optional stored fields.
+  per document (an integer or a text), optional stored fields.
 - Analysis on xenoglyph: UAX #29 words, NFKC_Casefold, and an identifier stage for code and logs
   (`parseSpan` is `parse` and `span`, and also `parseSpan` whole). An identifier's parts take consecutive
   positions from the word's own, the whole word shares its first part's, and the next word follows the
@@ -20,8 +20,8 @@ In:
   boosts.
 - Ranking: BM25 with `k1` and `b` per field, top-k by block-max WAND (disjunctions) and block-max
   conjunction, counting, sorting by a numeric field.
-- Updates: add, delete by external id, update; `refresh` for visibility in this process, `commit` for
-  durability; merges under a tiered policy, run by the program.
+- Updates: add, delete by external id, every document added with it, update; `refresh` for visibility in
+  this process, `commit` for durability; merges under a tiered policy, run by the program.
 
 Out, by decision:
 
@@ -42,9 +42,10 @@ until it reopens. A merge writes a new segment from several and commits a manife
 
 **A segment is one file**, `<segment>.seg`, written once in one pass: a header with its format version,
 its sections in a fixed order, then a table of each section's offset, length and CRC-32C, and a footer
-holding the table's CRC-32C. One writer writes every segment, a flush's and a merge's. A deletion
-generation is a file of its own, `<segment>.del.<gen>` (header, bitmap, CRC-32C), since it changes while
-its segment does not. Segment numbers are never reused.
+holding the table's CRC-32C. A format newer than the build's is `VersionTooNew`; an older one is
+`VersionTooOld`, told from a damaged file, and the index is built again. One writer writes every segment,
+a flush's and a merge's. A deletion generation is a file of its own, `<segment>.del.<gen>` (header,
+bitmap, CRC-32C), since it changes while its segment does not. Segment numbers are never reused.
 
 | Section | Holds |
 |---|---|
@@ -53,13 +54,19 @@ its segment does not. Segment numbers are never reused.
 | terms | per field, an FST from term bytes to the term's postings address and document frequency |
 | lengths | each document's length per text field (`u32`) and the field totals |
 | columns | numeric columns, bit-packed per block with each block's min and max |
-| ids | external ids to doc ids (an FST), each re-added document paired with the one it replaced |
+| ids | what the ids are, integers or texts; each document's id, a `u64`, or a text by its offsets in the texts end to end; each document added again with an id, paired with the one before it; external ids to doc ids (an FST) |
 
-The manifest is JSON through strand, a few lines readable by hand. It records the schema (fields,
-kinds, a numeric field's sign, the term length), so an index written with other fields is
-`SchemaMismatch`, a healthy index refused, with a diagnostic naming the first difference. A text
-field's `k1` and `b` are read when a query is scored, never stored, so changing them never refuses an
-index.
+**A text id lives in the ids section**, whole, not in the dictionary of the field it is read from. A
+keyword is cut to `Limits.term_bytes` when it is indexed, so two long paths alike in their first bytes
+are one term, and a deletion by that term would take both. The ids section is held in memory while its
+segment is open, so a delete and a hit read no stored block to name a document. The writer copies an id
+it keeps, and a search copies its hits' ids, so neither depends on the caller's bytes or the reader.
+
+The manifest is JSON through strand, a few lines readable by hand. It records what the ids are and the
+schema (fields, kinds, a numeric field's sign, the term length), so an index written with ids of another
+kind or with other fields is `SchemaMismatch`, a healthy index refused, with a diagnostic naming the first
+difference. A text field's `k1` and `b` are read when a query is scored, never stored, so changing them
+never refuses an index.
 
 **The writer lock** is std's advisory lock on a lock file in the index directory (`flock` on POSIX,
 `LockFileEx` on Windows): the kernel releases it when the process dies, so a crashed writer never leaves
@@ -152,8 +159,10 @@ Every file read is untrusted: headers, FST nodes, block lengths, bit widths, doc
 checked as they are read, and a length a segment holds is bounded by the bytes after it; a violation is
 `Corrupt`, naming the file. The FST walk is iterative. A `Hit` carries its `SegmentRef`, checked before
 any read, so a doc id of one segment or snapshot never indexes another's. External ids are
-`aegis.id.Id(Doc, u64)`. A document past `Limits.document_bytes` is `FieldTooLong` before analysis. Query
-text is untrusted; the parser bounds clauses, depth and prefix expansions.
+`aegis.id.Id(Doc, u64)`, or `[]const u8` where the id field is one; a text's offsets are checked to rise
+inside their section when it is opened. A document past `Limits.document_bytes`, or a text id past
+`Limits.id_bytes`, is `FieldTooLong` before analysis. Query text is untrusted; the parser bounds clauses,
+depth and prefix expansions.
 
 ## Proof
 
@@ -161,8 +170,8 @@ text is untrusted; the parser bounds clauses, depth and prefix expansions.
   in the same order: every query's top hits (top 1000 among them) equal bit for bit in score and order,
   counts equal, scores within 1e-5 of BM25 in `f64`, over multi-segment snapshots with skewed statistics
   (averages differing tenfold, a term common in one segment and rare in the rest), segments added and
-  merged between queries, and reopened snapshots. WAND and the block-max conjunction equal the exhaustive
-  top-k bit for bit, pages after any hit too.
+  merged between queries, and reopened snapshots, with ids of either kind. WAND and the block-max
+  conjunction equal the exhaustive top-k bit for bit, pages after any hit too.
 - **Crash:** every crash point of three commits, and of two commits and a merge, on shakedown's simulated
   disk with airlock's crash model, and every state the disk could come back in: a writer reopens the
   index, which holds exactly one commit's documents, no older than the last acknowledged, every file it
@@ -173,9 +182,9 @@ text is untrusted; the parser bounds clauses, depth and prefix expansions.
   reads, in every order within two preemptions: a snapshot's hits and count never change. Readers in
   other processes are covered by the retention above, not yet by a test with real processes.
 - **Damage:** segments damaged many ways and every query run over them answer within the segment or
-  `Corrupt`; the query parser reads any bytes as a tree within the limits or fails at a byte inside them,
-  and any tree printed reads back as itself; the merge policy keeps segments within the tier budget and
-  deletes within the allowance.
+  `Corrupt`; a damaged ids section is refused, or gives ids and documents within it; the query parser
+  reads any bytes as a tree within the limits or fails at a byte inside them, and any tree printed reads
+  back as itself; the merge policy keeps segments within the tier budget and deletes within the allowance.
 
 ## Dependencies
 
