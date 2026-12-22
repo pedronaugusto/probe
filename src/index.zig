@@ -174,13 +174,14 @@ pub fn Index(comptime Doc: type) type {
 
             /// Makes what was added durable: the files synced, then the
             /// manifest replaced. Its generation, which names the commit.
-            pub fn commit(w: *Writer, io: Io) CommitError!aegis.own.MustUse(u64, "a commit's generation names what it made durable") {
-                return .init(try w.inner.commit(io));
+            pub fn commit(w: *Writer, io: Io) CommitError!u64 {
+                return w.inner.commit(io);
             }
 
-            /// One merge the policy chooses, if one is due.
-            pub fn mergeStep(w: *Writer, io: Io) MergeError!aegis.own.MustUse(?MergeReport, "a merge's report says whether one was due") {
-                return .init(try w.inner.mergeStep(io, null));
+            /// One merge the policy chooses: its report, or null when none
+            /// is due.
+            pub fn mergeStep(w: *Writer, io: Io) MergeError!?MergeReport {
+                return w.inner.mergeStep(io, null);
             }
 
             /// A snapshot of what the writer holds: what `refresh` closed

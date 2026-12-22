@@ -42,18 +42,11 @@ const entries = [_]Entry{
     entry(5, 20, "ERR", "disk full"),
 };
 
-fn committed(w: *Index.Writer) !u64 {
-    var result = try w.commit(io);
-    var generation: u64 = undefined;
-    result.take(&generation);
-    return generation;
-}
-
 fn filled(dir: std.Io.Dir) !*Index.Writer {
     const w = try Index.openWriter(testing.allocator, io, dir, .{ .durability = .none });
     errdefer w.deinit(io);
     for (entries) |e| try w.add(io, e);
-    _ = try committed(w);
+    _ = try w.commit(io);
     return w;
 }
 
@@ -89,6 +82,24 @@ test "a program adds, commits, searches and reads back its documents typed" {
     try expect.equal(@as(i64, 0), s.at);
     // Only the stored fields: `seq` and `note` are not among them.
     try testing.expect(!@hasField(Index.Stored, "note") and !@hasField(Index.Stored, "seq"));
+}
+
+test "a commit gives its generation, and a merge step its report, null when none is due" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const w = try Index.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none, .merge = .{ .segments_per_tier = 2, .max_merge_at_once = 2 } });
+    defer w.deinit(io);
+    for (entries[0..3], 1..) |e, generation| {
+        try expect.equal(null, try w.mergeStep(io));
+        try w.add(io, e);
+        try expect.equal(@as(u64, generation), try w.commit(io));
+    }
+    // Three segments where the policy allows two: two of them made one.
+    const report = (try w.mergeStep(io)) orelse return error.NoMerge;
+    try expect.equal(@as(u64, 4), report.generation);
+    try expect.equal(@as(u32, 2), report.sources);
+    try expect.equal(@as(u32, 2), report.docs);
+    try expect.equal(null, try w.mergeStep(io));
 }
 
 test "a query built in code finds what its text finds" {
@@ -186,7 +197,7 @@ test "a hit is read only by the snapshot it came from" {
     var hits = try old.search(io, &q, .{});
     defer hits.deinit();
     try w.add(io, entry(6, 30, "INFO", "disk ok"));
-    _ = try committed(w);
+    _ = try w.commit(io);
     const new = try old.reopen(io);
     defer new.deinit();
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -250,9 +261,7 @@ test "an aegis instant is a numeric field: ranged in its own type, sorted by, re
     const w = try Events.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none });
     defer w.deinit(io);
     for ([_]i64{ 1500, -2000, 0, -1 }, 1..) |ms, seq| try w.add(io, .{ .seq = seq, .at = .fromRaw(ms), .what = "tick" });
-    var result = try w.commit(io);
-    var generation: u64 = undefined;
-    result.take(&generation);
+    _ = try w.commit(io);
     const r = try w.reader();
     defer r.deinit();
     var b: Events.Query.Builder = .init(testing.allocator);

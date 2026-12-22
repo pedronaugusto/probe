@@ -30,12 +30,11 @@ pub fn main(init: std.process.Init) !void {
     defer w.deinit(io);
     try w.add(io, .{ .seq = 1, .level = "ERR", .message = "segment merge failed in parseSpan" });
     try w.add(io, .{ .seq = 2, .level = "INFO", .message = "segment merged" });
-    var done = try w.commit(io);
-    var generation: u64 = undefined;
-    done.take(&generation);
+    const generation = try w.commit(io);
 
     const r = try Index.openReader(gpa, io, dir, .{});
     defer r.deinit();
+    std.debug.assert(r.generation() == generation);
     // An identifier's parts find it, as a phrase of words does.
     var q = try Index.Query.parse(gpa, .init("level:ERR \"parse span\""), .{});
     defer q.deinit();

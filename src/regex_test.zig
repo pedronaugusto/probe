@@ -43,9 +43,7 @@ fn opened(dir: std.Io.Dir) !*Index.Reader {
     const w = try Index.openWriter(testing.allocator, io, dir, .{ .durability = .none });
     defer w.deinit(io);
     for (notes) |note| try w.add(io, note);
-    var result = try w.commit(io);
-    var generation: u64 = undefined;
-    result.take(&generation);
+    _ = try w.commit(io);
     return Index.openReader(testing.allocator, io, dir, .{});
 }
 

@@ -24,9 +24,7 @@ fn roundTrip(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) !void {
     const w = try Index.openWriter(gpa, io, dir, .{});
     defer w.deinit(io);
     try w.add(io, .{ .seq = 1, .level = "ERR", .message = "disk full" });
-    var done = try w.commit(io);
-    var generation: u64 = undefined;
-    done.take(&generation);
+    _ = try w.commit(io);
     const r = try w.reader();
     defer r.deinit();
     var q = try Index.Query.parse(gpa, .init("level:ERR disk"), .{});

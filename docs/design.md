@@ -153,8 +153,7 @@ checked as they are read, and a length a segment holds is bounded by the bytes a
 `Corrupt`, naming the file. The FST walk is iterative. A `Hit` carries its `SegmentRef`, checked before
 any read, so a doc id of one segment or snapshot never indexes another's. External ids are
 `aegis.id.Id(Doc, u64)`. A document past `Limits.document_bytes` is `FieldTooLong` before analysis. Query
-text is untrusted; the parser bounds clauses, depth and prefix expansions. `commit` and `mergeStep`
-return `aegis.own.MustUse`.
+text is untrusted; the parser bounds clauses, depth and prefix expansions.
 
 ## Proof
 
