@@ -107,7 +107,7 @@ pub const Operation = struct {
         _ = try w.commit(io);
         s.acknowledged = 1;
         try add(&w, io, 4, 3, false);
-        try w.delete(2);
+        try w.delete(.{ .integer = 2 });
         _ = try w.commit(io);
         s.acknowledged = 2;
         if (s.merge) {
@@ -341,7 +341,7 @@ pub const Faulted = struct {
         var w: Writer = try .open(testing.allocator, io, dir, &schema, merge_options);
         defer w.deinit(io);
         try add(&w, io, 4, 3, false);
-        try w.delete(2);
+        try w.delete(.{ .integer = 2 });
         _ = try w.commit(io);
         s.acknowledged = 2;
         if (try w.mergeStep(io, null) == null) return error.NoMerge;

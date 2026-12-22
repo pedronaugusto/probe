@@ -44,6 +44,20 @@ test "a document type's declaration is its schema, its fields in the order decla
     try expect.equal(Schema.Bm25{}, S.all[S.indexOf("note")].bm25);
 }
 
+const Page = struct {
+    path: []const u8,
+    body: []const u8,
+
+    pub const probe = .{ .id = .path, .fields = .{ .body = .{ .text = .{} } } };
+};
+
+test "an id is an integer, or a text where its field is one" {
+    try expect.equal(aegis.id.Id(Entry, u64), probe.Id(Entry));
+    try testing.expect(Schema.Of(Entry).id_kind == .integer);
+    try expect.equal([]const u8, probe.Id(Page));
+    try testing.expect(Schema.Of(Page).id_kind == .text);
+}
+
 test "numeric values keep their order as their columns' integers" {
     const values = [_]i64{ std.math.minInt(i64), -5, -1, 0, 1, 7, std.math.maxInt(i64) };
     for (values[0 .. values.len - 1], values[1..]) |a, b| {

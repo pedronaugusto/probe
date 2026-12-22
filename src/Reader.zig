@@ -15,6 +15,7 @@
 const std = @import("std");
 const aegis = @import("aegis");
 const Schema = @import("Schema.zig");
+const IdKind = @import("ids.zig").Kind;
 const Manifest = @import("Manifest.zig");
 const Opened = @import("Opened.zig");
 const Held = @import("Held.zig");
@@ -28,6 +29,8 @@ const Io = std.Io;
 const Reader = @This();
 
 pub const Options = struct {
+    /// What the documents' ids are.
+    id: IdKind = .integer,
     /// The longest term the index holds, in bytes.
     term_bytes: u16 = 255,
     /// The most a stored block decodes to.
@@ -134,7 +137,7 @@ fn openFrom(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, o
 fn attempt(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, options: Options, previous: []const Segment) AttemptError!Reader {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const asked: committed.Asked = .{ .id = .integer, .fields = schema, .term_bytes = options.term_bytes, .mismatch = options.mismatch };
+    const asked: committed.Asked = .{ .id = options.id, .fields = schema, .term_bytes = options.term_bytes, .mismatch = options.mismatch };
     const generation = try committed.newestGeneration(io, dir) orelse return error.NotFound;
     const m = committed.manifest(arena.allocator(), io, dir, generation, asked) catch |err| {
         committed.Failed.manifest(options.failed, generation);
@@ -169,7 +172,7 @@ fn segmentOf(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, 
         if (p.number() == entry.number and p.held.get().from == .file) break p;
     } else null;
     var held: Held.Handle = if (before) |p| p.held.retain() else held: {
-        var o = Opened.open(gpa, io, dir, schema, .integer, entry, options.max_block) catch |err| {
+        var o = Opened.open(gpa, io, dir, schema, options.id, entry, options.max_block) catch |err| {
             committed.Failed.segmentOf(options.failed, entry);
             return found(err);
         };

@@ -10,8 +10,9 @@
 //!         },
 //!     };
 //!
-//! `id` names the field holding the document's id, a `u64` or an aegis id
-//! of `u64`. Each field is a field of the type: `text` and `keyword` of
+//! `id` names the field holding the document's id: a `u64`, an aegis id of
+//! `u64`, or a text, any `[]const u8`, held whole however long. To search by
+//! a text id, declare its field a keyword too. Each field is a field of the type: `text` and `keyword` of
 //! `[]const u8`, `numeric` of `u64`, `i64` or an aegis scalar of either
 //! (an instant, a count, an id). A text field may set its BM25 parameters,
 //! `.bm25 = .{ .k1 = 1.2, .b = 0.75 }` (those by default): they are read
@@ -21,6 +22,7 @@
 //!
 //! This file is internal. `probe.zig` is the package.
 const std = @import("std");
+const IdKind = @import("ids.zig").Kind;
 
 /// How a field is indexed.
 pub const Kind = enum {
@@ -72,7 +74,8 @@ pub fn Of(comptime Doc: type) type {
     if (!@hasField(@TypeOf(declared), "id") or !@hasField(@TypeOf(declared), "fields")) @compileError("probe: " ++ @typeName(Doc) ++ ".probe names an `id` and its `fields`");
     const id_name = @tagName(declared.id);
     if (!@hasField(Doc, id_name)) @compileError("probe: the id `" ++ id_name ++ "` is not a field of " ++ @typeName(Doc));
-    if (ColumnRepr(@FieldType(Doc, id_name)) != u64) @compileError("probe: the id `" ++ id_name ++ "` is a u64 or an aegis id of u64");
+    const IdField = @FieldType(Doc, id_name);
+    if (IdField != []const u8 and ColumnRepr(IdField) != u64) @compileError("probe: the id `" ++ id_name ++ "` is a u64, an aegis id of u64 or a []const u8");
     const entries = @typeInfo(@TypeOf(declared.fields)).@"struct".field_names;
     if (entries.len == 0) @compileError("probe: " ++ @typeName(Doc) ++ " declares no field to index");
     comptime var list: [entries.len]Field = undefined;
@@ -80,6 +83,7 @@ pub fn Of(comptime Doc: type) type {
     const fields = list;
     return struct {
         pub const id_field = id_name;
+        pub const id_kind: IdKind = if (IdField == []const u8) .text else .integer;
         pub const all: []const Field = &fields;
 
         /// The place of field `name` in `all`.

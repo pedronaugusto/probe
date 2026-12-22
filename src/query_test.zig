@@ -6,7 +6,8 @@
 //! query's best hits equal the reference's bit for bit in score and order,
 //! its count equals the reference's, and every score is within 1e-5 of
 //! BM25 computed apart in `f64`. A phrase's frequency equals the one found
-//! by trying every chain of positions. Over a segment whose sections are
+//! by trying every chain of positions. The snapshots' ids are of either
+//! kind, each hit's its document's. Over a segment whose sections are
 //! damaged, every query answers within the segment or is `Corrupt`.
 const std = @import("std");
 const shakedown = @import("shakedown");
@@ -20,6 +21,7 @@ const exec = query.exec;
 const phrase = query.phrase;
 const Pipeline = @import("analysis/Pipeline.zig");
 const segment = @import("segment.zig");
+const IdKind = @import("ids.zig").Kind;
 const Held = @import("Held.zig");
 const reference = @import("testing/reference.zig");
 /// Built for the fuzzer, `check` runs the fuzzer's inputs, not the seeded cases: what a
@@ -56,6 +58,7 @@ const tag_patterns = [_][]const u8{ "a.*", "ab?", "b|abc", "c", ".*" };
 
 /// A version of a document as added.
 const Version = struct {
+    /// As `reference.idOf` numbers it.
     id: u64,
     body: []const u8,
     title: []const u8,
@@ -77,7 +80,8 @@ fn add(w: *Writer, v: Version, serial: usize, update: bool) !void {
     var serial_buffer: [20]u8 = undefined;
     const serial_text = try std.mem.print(&serial_buffer, "{d}", .{serial});
     const values = [_]segment.write.Value{ .{ .text = v.body }, .{ .text = v.title }, .{ .keyword = v.tag }, .{ .numeric = v.n }, .{ .keyword = serial_text } };
-    const doc: segment.write.Document = .{ .id = .{ .integer = v.id }, .values = &values };
+    var id_buffer: [reference.id_bytes]u8 = undefined;
+    const doc: segment.write.Document = .{ .id = reference.idOf(&id_buffer, w.options.id, v.id), .values = &values };
     if (update) try w.update(io, doc) else try w.add(io, doc);
 }
 
@@ -105,7 +109,7 @@ fn referenceOf(arena: std.mem.Allocator, r: *const Reader, versions: []const Ver
             values[tag] = .{ .keyword = v.tag };
             values[n_field] = .{ .numeric = v.n };
             values[4] = .{ .keyword = try arena.dupe(u8, stored[0].bytes) };
-            try docs.append(arena, .{ .segment = @intCast(place), .doc = doc, .deleted = s.isDeleted(doc), .values = values });
+            try docs.append(arena, .{ .segment = @intCast(place), .doc = doc, .id = v.id, .deleted = s.isDeleted(doc), .values = values });
         }
     }
     return .init(arena, &schema, docs.items);
@@ -194,13 +198,18 @@ fn fill(w: *Writer, arena: std.mem.Allocator, s: *shakedown.Source, versions: *s
             try add(w, v, versions.items.len, update);
             try versions.append(arena, v);
         }
-        if (gen.intRange(s, u8, 0, 2) == 0) try w.delete(versions.items[gen.intRange(s, usize, 0, versions.items.len - 1)].id);
+        if (gen.intRange(s, u8, 0, 2) == 0) {
+            var id_buffer: [reference.id_bytes]u8 = undefined;
+            try w.delete(reference.idOf(&id_buffer, w.options.id, versions.items[gen.intRange(s, usize, 0, versions.items.len - 1)].id));
+        }
         _ = try w.commit(io);
         if (gen.intRange(s, u8, 0, 3) == 0) _ = try w.mergeStep(io, null);
     }
 }
 
-const merging: Writer.Options = .{ .durability = .none, .merge = .{ .segments_per_tier = 2, .max_merge_at_once = 2, .floor_bytes = 1 } };
+fn merging(id_kind: IdKind) Writer.Options {
+    return .{ .id = id_kind, .durability = .none, .merge = .{ .segments_per_tier = 2, .max_merge_at_once = 2, .floor_bytes = 1 } };
+}
 
 /// The search's best `top` hits of `root` equal the reference's bit for
 /// bit, each within 1e-5 of BM25 in `f64`; what the search did.
@@ -216,7 +225,9 @@ fn expectHits(r: *const Reader, ref: reference.Snapshot, root: *const Node, top:
         try expect.equal(a.segment, b.segment);
         try expect.equal(a.doc, b.doc);
         try expect.equal(@as(u32, @bitCast(a.score)), @as(u32, @bitCast(b.score)));
-        const exact = (try ref.score64(gpa, root, ref.find(b.segment, b.doc))).?;
+        const doc = ref.find(b.segment, b.doc);
+        try expect.equal(doc.id, try reference.numberOf(r.segments[b.segment].read().idOf(b.doc)));
+        const exact = (try ref.score64(gpa, root, doc)).?;
         try testing.expect(@abs(@as(f64, b.score) - exact) <= 1e-5 * @abs(exact));
     }
     return report;
@@ -240,7 +251,7 @@ fn expectPage(r: *const Reader, ref: reference.Snapshot, root: *const Node, top:
     }
 }
 
-fn matchesReference(_: void, case: *shakedown.Case) anyerror!void {
+fn matchesReference(id_kind: IdKind, case: *shakedown.Case) anyerror!void {
     const s = case.source;
     const gpa = testing.allocator;
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
@@ -248,11 +259,11 @@ fn matchesReference(_: void, case: *shakedown.Case) anyerror!void {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    var w: Writer = try .open(gpa, io, tmp.dir, &schema, merging);
+    var w: Writer = try .open(gpa, io, tmp.dir, &schema, merging(id_kind));
     defer w.deinit(io);
     var versions: std.ArrayList(Version) = .empty;
     try fill(&w, arena, s, &versions, 4, 60);
-    var r = try Reader.open(gpa, io, tmp.dir, &schema, .{});
+    var r = try Reader.open(gpa, io, tmp.dir, &schema, .{ .id = id_kind });
     defer r.deinit();
     const before = try referenceOf(arena, &r, versions.items);
     try expectQueries(arena, s, &r, before);
@@ -282,7 +293,9 @@ fn expectQueries(arena: std.mem.Allocator, s: *shakedown.Source, r: *const Reade
 }
 
 test "every query's best hits equal the exact reference's bit for bit, over snapshots of skewed segments" {
-    try shakedown.check(testing.allocator, {}, matchesReference, .{ .seed = 0x7175_6572, .cases = 150 });
+    for (std.enums.values(IdKind)) |id_kind| {
+        try shakedown.check(testing.allocator, id_kind, matchesReference, .{ .seed = 0x7175_6572, .cases = 150 });
+    }
 }
 
 /// What every block-max WAND run of the property passed unscored, and
@@ -311,7 +324,7 @@ fn disjunctionOf(arena: std.mem.Allocator, s: *shakedown.Source) !Node {
     return .{ .@"or" = children };
 }
 
-fn wandMatches(_: void, case: *shakedown.Case) anyerror!void {
+fn wandMatches(id_kind: IdKind, case: *shakedown.Case) anyerror!void {
     const s = case.source;
     const gpa = testing.allocator;
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
@@ -319,12 +332,12 @@ fn wandMatches(_: void, case: *shakedown.Case) anyerror!void {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    var w: Writer = try .open(gpa, io, tmp.dir, &schema, merging);
+    var w: Writer = try .open(gpa, io, tmp.dir, &schema, merging(id_kind));
     defer w.deinit(io);
     var versions: std.ArrayList(Version) = .empty;
     // Segments long enough that a term's postings pass several blocks.
     try fill(&w, arena, s, &versions, 3, 500);
-    var r = try Reader.open(gpa, io, tmp.dir, &schema, .{});
+    var r = try Reader.open(gpa, io, tmp.dir, &schema, .{ .id = id_kind });
     defer r.deinit();
     const ref = try referenceOf(arena, &r, versions.items);
     for (0..6) |_| {
@@ -340,16 +353,18 @@ fn wandMatches(_: void, case: *shakedown.Case) anyerror!void {
 }
 
 test "block-max WAND gives the hits of every document scored, bit for bit, and passes blocks unscored" {
-    wand_skipped = 0;
-    wand_scored = 0;
-    exhaustive_scored = 0;
-    try shakedown.check(testing.allocator, {}, wandMatches, .{ .seed = 0x7761_6e64, .cases = 30 });
-    if (fuzzing) return;
-    // The bounds pruned: stretches were passed, and fewer documents scored.
-    // Measured: 4,789 stretches passed, 13,098 documents scored of 38,894
-    // (14 s in Debug on macOS).
-    try testing.expect(wand_skipped > 0);
-    try testing.expect(wand_scored < exhaustive_scored);
+    for (std.enums.values(IdKind)) |id_kind| {
+        wand_skipped = 0;
+        wand_scored = 0;
+        exhaustive_scored = 0;
+        try shakedown.check(testing.allocator, id_kind, wandMatches, .{ .seed = 0x7761_6e64, .cases = 30 });
+        if (fuzzing) continue;
+        // The bounds pruned: stretches were passed, and fewer documents
+        // scored. Measured with integer ids: 4,789 stretches passed, 13,098
+        // documents scored of 38,894 (14 s in Debug on macOS).
+        try testing.expect(wand_skipped > 0);
+        try testing.expect(wand_scored < exhaustive_scored);
+    }
 }
 
 fn phraseMatchesReference(_: void, case: *shakedown.Case) anyerror!void {
@@ -490,7 +505,7 @@ fn conjunctionOf(arena: std.mem.Allocator, s: *shakedown.Source) !Node {
     return .{ .@"and" = children };
 }
 
-fn conjunctionMatches(_: void, case: *shakedown.Case) anyerror!void {
+fn conjunctionMatches(id_kind: IdKind, case: *shakedown.Case) anyerror!void {
     const s = case.source;
     const gpa = testing.allocator;
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
@@ -498,11 +513,11 @@ fn conjunctionMatches(_: void, case: *shakedown.Case) anyerror!void {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    var w: Writer = try .open(gpa, io, tmp.dir, &schema, merging);
+    var w: Writer = try .open(gpa, io, tmp.dir, &schema, merging(id_kind));
     defer w.deinit(io);
     var versions: std.ArrayList(Version) = .empty;
     try fill(&w, arena, s, &versions, 3, 500);
-    var r = try Reader.open(gpa, io, tmp.dir, &schema, .{});
+    var r = try Reader.open(gpa, io, tmp.dir, &schema, .{ .id = id_kind });
     defer r.deinit();
     const ref = try referenceOf(arena, &r, versions.items);
     for (0..6) |_| {
@@ -519,15 +534,18 @@ fn conjunctionMatches(_: void, case: *shakedown.Case) anyerror!void {
 }
 
 test "the block-max conjunction gives the hits of every match scored, bit for bit, and passes blocks unscored" {
-    conjunction_skipped = 0;
-    conjunction_scored = 0;
-    conjunction_exhaustive = 0;
-    try shakedown.check(testing.allocator, {}, conjunctionMatches, .{ .seed = 0x636f_6e6a, .cases = 30 });
-    if (fuzzing) return;
-    // Measured: 230 windows passed, 9,781 matches scored of 10,273 (8 s in
-    // Debug on macOS): random terms rarely leave a block below the bar.
-    try testing.expect(conjunction_skipped > 0);
-    try testing.expect(conjunction_scored < conjunction_exhaustive);
+    for (std.enums.values(IdKind)) |id_kind| {
+        conjunction_skipped = 0;
+        conjunction_scored = 0;
+        conjunction_exhaustive = 0;
+        try shakedown.check(testing.allocator, id_kind, conjunctionMatches, .{ .seed = 0x636f_6e6a, .cases = 30 });
+        if (fuzzing) continue;
+        // Measured with integer ids: 230 windows passed, 9,781 matches
+        // scored of 10,273 (8 s in Debug on macOS): random terms rarely
+        // leave a block below the bar.
+        try testing.expect(conjunction_skipped > 0);
+        try testing.expect(conjunction_scored < conjunction_exhaustive);
+    }
 }
 
 test "the block-max conjunction passes a window that cannot beat the best held, and scores the first document past it" {

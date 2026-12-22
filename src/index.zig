@@ -74,7 +74,8 @@ pub fn Index(comptime Doc: type) type {
 
         /// A field of `Doc`; only the declared ones are taken.
         pub const Field = std.meta.FieldEnum(Doc);
-        /// The id a document is named by.
+        /// The id a document is named by: `aegis.id.Id(Doc, u64)`, or
+        /// `[]const u8` where the id field is one.
         pub const Id = ids.Id(Doc);
         /// The fields `Doc` stores, as `Doc` types them: what `stored`
         /// gives back, and nothing it cannot fill.
@@ -119,6 +120,7 @@ pub fn Index(comptime Doc: type) type {
                 .gpa = gpa,
                 .limits = options.limits,
                 .inner = try .open(gpa, io, dir, fields, .{
+                    .id = S.id_kind,
                     .term_bytes = options.limits.term_bytes,
                     .durability = options.durability,
                     .buffer_bytes = options.buffer.raw(),
@@ -135,6 +137,7 @@ pub fn Index(comptime Doc: type) type {
         pub fn openReader(gpa: Allocator, io: Io, dir: Io.Dir, options: ReadOptions) OpenError!*Reader {
             const d = options.diagnostics;
             const inner = try InnerReader.open(gpa, io, dir, fields, .{
+                .id = S.id_kind,
                 .term_bytes = options.limits.term_bytes,
                 .retries = options.retries,
                 .mismatch = if (d) |x| &x.mismatch else null,
@@ -148,24 +151,28 @@ pub fn Index(comptime Doc: type) type {
             limits: Limits,
             inner: InnerWriter,
 
-            /// Adds `doc`; `FieldTooLong` when its text passes
-            /// `Limits.document_bytes`, before it is analyzed.
+            /// Adds `doc`, copying what it keeps; `FieldTooLong` when its
+            /// text passes `Limits.document_bytes` or its text id
+            /// `Limits.id_bytes`, before it is analyzed.
             pub fn add(w: *Writer, io: Io, doc: Doc) AddError!void {
                 var values: [fields.len]segment.write.Value = undefined;
                 try w.documentOf(&doc, &values);
-                try w.inner.add(io, .{ .id = .{ .integer = idOf(&doc) }, .values = &values });
+                try w.inner.add(io, .{ .id = keyOf(@field(doc, id_name)), .values = &values });
             }
 
-            /// Deletes every document added with `id` before.
+            /// Deletes every document added with `id` before; a text id is
+            /// copied. One longer than the `Limits.id_bytes` the documents
+            /// were added under deletes nothing: none was added.
             pub fn delete(w: *Writer, id: Id) AddError!void {
-                try w.inner.delete(id.raw());
+                try w.inner.delete(keyOf(id));
             }
 
-            /// Deletes the documents of `doc`'s id, then adds `doc`.
+            /// Deletes the documents of `doc`'s id, then adds `doc` as `add`
+            /// does; one that is `FieldTooLong` deletes nothing.
             pub fn update(w: *Writer, io: Io, doc: Doc) AddError!void {
                 var values: [fields.len]segment.write.Value = undefined;
                 try w.documentOf(&doc, &values);
-                try w.inner.update(io, .{ .id = .{ .integer = idOf(&doc) }, .values = &values });
+                try w.inner.update(io, .{ .id = keyOf(@field(doc, id_name)), .values = &values });
             }
 
             /// Closes what was added since into a segment the writer's
@@ -210,15 +217,24 @@ pub fn Index(comptime Doc: type) type {
                     if (f.kind != .numeric) text += value.len;
                 }
                 if (text > w.limits.document_bytes) return error.FieldTooLong;
+                switch (keyOf(@field(doc.*, id_name))) {
+                    .integer => {},
+                    .text => |id| if (id.len > w.limits.id_bytes) return error.FieldTooLong,
+                }
             }
         };
 
-        fn idOf(doc: *const Doc) u64 {
-            const v = @field(doc.*, id_name);
-            return if (@TypeOf(v) == u64) v else v.raw();
+        /// `id`, an `Id` or a document's id field, as the index holds it.
+        fn keyOf(id: anytype) ids.Key {
+            return switch (@TypeOf(id)) {
+                []const u8 => .{ .text = id },
+                u64 => .{ .integer = id },
+                else => .{ .integer = id.raw() },
+            };
         }
 
-        /// A document a query matched.
+        /// A document a query matched. A text id is its `Hits`', valid until
+        /// `Hits.deinit`.
         pub const Hit = struct {
             id: Id,
             score: f32,
@@ -257,9 +273,13 @@ pub fn Index(comptime Doc: type) type {
             total: Total,
             /// Where the next page starts, when this one is full.
             next: ?Cursor,
+            /// Private: the bytes of the hits' text ids, so a hit outlives
+            /// its reader.
+            keys: []const u8,
 
             pub fn deinit(h: *Hits) void {
                 h.gpa.free(h.hits);
+                h.gpa.free(h.keys);
                 h.* = undefined;
             }
         };
@@ -282,7 +302,8 @@ pub fn Index(comptime Doc: type) type {
                 return r.inner.generation;
             }
 
-            /// The best hits of `q`, as `options.sort` orders them.
+            /// The best hits of `q`, as `options.sort` orders them. They
+            /// are the caller's, and outlive the reader.
             pub fn search(r: *const Reader, io: Io, q: *const Query, options: SearchOptions) SearchError!Hits {
                 const order: query.exec.Order = switch (options.sort) {
                     .score => .score,
@@ -306,10 +327,23 @@ pub fn Index(comptime Doc: type) type {
                 const total: Total = if (n > options.count_up_to) .{ .value = options.count_up_to, .relation = .at_least } else .{ .value = n, .relation = .exact };
                 const hits = try r.gpa.alloc(Hit, found.len);
                 errdefer r.gpa.free(hits);
+                var key_bytes: usize = 0;
+                if (S.id_kind == .text) for (found) |f| {
+                    key_bytes += r.inner.segments[f.segment].read().idOf(f.doc).text.len;
+                };
+                const keys = try r.gpa.alloc(u8, key_bytes);
+                errdefer r.gpa.free(keys);
+                var at: usize = 0;
                 for (found, hits) |f, *h| {
                     const s = &r.inner.segments[f.segment];
+                    const key = s.read().idOf(f.doc);
                     h.* = .{
-                        .id = .fromRaw(s.read().idOf(f.doc).integer),
+                        .id = if (S.id_kind == .text) id: {
+                            const own = keys[at..][0..key.text.len];
+                            @memcpy(own, key.text);
+                            at += own.len;
+                            break :id own;
+                        } else .fromRaw(key.integer),
                         .score = f.score,
                         .segment = r.refOf(f.segment),
                         .doc = ids.DocId.from(f.doc, s.docs()) catch aegis.assert.never("a hit's doc is in its segment"),
@@ -319,7 +353,7 @@ pub fn Index(comptime Doc: type) type {
                 // range, has not.
                 const full = if (@TypeOf(options.top).init(@intCast(found.len))) |len| len.eql(options.top) else |_| false;
                 const next: ?Cursor = if (full) .{ .segment = r.refOf(found[found.len - 1].segment), .last = found[found.len - 1] } else null;
-                return .{ .gpa = r.gpa, .hits = hits, .total = total, .next = next };
+                return .{ .gpa = r.gpa, .hits = hits, .total = total, .next = next, .keys = keys };
             }
 
             /// How many live documents match `q`: matched, never scored.

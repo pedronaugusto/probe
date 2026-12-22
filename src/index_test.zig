@@ -2,10 +2,12 @@
 //! committed, a snapshot searched by a query parsed or built, hits sorted
 //! and paged, totals counted to a threshold, stored fields read back typed,
 //! a hit of another snapshot refused, an index that will not open saying
-//! why and where, and an aegis instant as a numeric field.
+//! why and where, documents named by a text, and an aegis instant as a
+//! numeric field.
 const std = @import("std");
 const aegis = @import("aegis");
 const probe = @import("probe.zig");
+const IdKind = @import("ids.zig").Kind;
 
 const testing = std.testing;
 const expect = @import("shakedown").expect;
@@ -279,6 +281,167 @@ test "a document whose text passes the limit is refused before it is analyzed" {
     defer w.deinit(io);
     try expect.failure(error.FieldTooLong, w.add(io, entry(1, 0, "ERR", "too long a message")));
     try w.add(io, entry(2, 0, "ERR", "short"));
+}
+
+const Note = struct {
+    path: []const u8,
+    body: []const u8,
+    pub const probe = .{ .id = .path, .fields = .{ .path = .{ .keyword = .{} }, .body = .{ .text = .{} } } };
+};
+
+const Notes = probe.Index(Note);
+
+/// The documents of `r` that hold `word` have the ids `want`, in the order
+/// they were added.
+fn expectPaths(r: *const Notes.Reader, word: []const u8, want: []const []const u8) !void {
+    var q = try Notes.Query.parse(testing.allocator, word, .{});
+    defer q.deinit();
+    var hits = try r.search(io, &q, .{});
+    defer hits.deinit();
+    try expect.equal(want.len, hits.hits.len);
+    for (want, hits.hits) |path, h| try testing.expectEqualStrings(path, h.id);
+}
+
+/// As `expectPaths`, of the newest commit in `dir`.
+fn expectCommitted(dir: std.Io.Dir, word: []const u8, want: []const []const u8) !void {
+    const r = try Notes.openReader(testing.allocator, io, dir, .{});
+    defer r.deinit();
+    try expectPaths(r, word, want);
+}
+
+test "ids longer than a term and alike in its first bytes stay two documents" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const w = try Notes.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none });
+    defer w.deinit(io);
+    const folder = "notes/" ++ @as([300]u8, @splat('d'));
+    const a = folder ++ "/a.md";
+    const b = folder ++ "/b.md";
+    try w.add(io, .{ .path = a, .body = "alpha" });
+    try w.add(io, .{ .path = b, .body = "alpha" });
+    _ = try w.commit(io);
+    try expectCommitted(tmp.dir, "alpha", &.{ a, b });
+    // Their keyword is one term, cut alike; their ids are not.
+    try w.update(io, .{ .path = b, .body = "alpha" });
+    try w.delete(a);
+    _ = try w.commit(io);
+    try expectCommitted(tmp.dir, "alpha", &.{b});
+}
+
+test "a text id deletes every document added with it, in every segment" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const w = try Notes.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none, .merge = .{ .segments_per_tier = 2, .max_merge_at_once = 2 } });
+    defer w.deinit(io);
+    // Twice in a committed segment, once in one closed since, twice in the
+    // one being built.
+    try w.add(io, .{ .path = "a", .body = "alpha" });
+    try w.add(io, .{ .path = "gone", .body = "alpha" });
+    try w.add(io, .{ .path = "gone", .body = "alpha" });
+    _ = try w.commit(io);
+    try w.add(io, .{ .path = "gone", .body = "alpha" });
+    try w.add(io, .{ .path = "b", .body = "alpha" });
+    try w.refresh(io);
+    try w.add(io, .{ .path = "gone", .body = "alpha" });
+    try w.add(io, .{ .path = "gone2", .body = "alpha" });
+    try w.add(io, .{ .path = "gone", .body = "alpha" });
+    // The id is copied: its bytes may go before the segment closes.
+    var id = "gone".*;
+    try w.delete(&id);
+    @memset(&id, 'b');
+    _ = try w.commit(io);
+    try expectCommitted(tmp.dir, "alpha", &.{ "a", "b", "gone2" });
+    // And merged, each keeps its id, and one added again is its own.
+    try w.add(io, .{ .path = "gone", .body = "alpha" });
+    _ = try w.commit(io);
+    try testing.expect(try w.mergeStep(io) != null);
+    while (try w.mergeStep(io)) |_| {}
+    const r = try Notes.openReader(testing.allocator, io, tmp.dir, .{});
+    defer r.deinit();
+    var q = try Notes.Query.parse(testing.allocator, "alpha", .{});
+    defer q.deinit();
+    var hits = try r.search(io, &q, .{});
+    defer hits.deinit();
+    try expect.equal(@as(usize, 4), hits.hits.len);
+    for ([_][]const u8{ "a", "b", "gone2", "gone" }) |path| {
+        var found: usize = 0;
+        for (hits.hits) |h| found += @intFromBool(std.mem.eql(u8, h.id, path));
+        try expect.equal(@as(usize, 1), found);
+    }
+}
+
+test "a hit's id outlives its reader" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const w = try Notes.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none });
+    var hits = hits: {
+        defer w.deinit(io);
+        try w.add(io, .{ .path = "notes/a.md", .body = "alpha" });
+        try w.add(io, .{ .path = "notes/b.md", .body = "alpha" });
+        _ = try w.commit(io);
+        const r = try Notes.openReader(testing.allocator, io, tmp.dir, .{});
+        defer r.deinit();
+        var q = try Notes.Query.parse(testing.allocator, "alpha", .{});
+        defer q.deinit();
+        break :hits try r.search(io, &q, .{});
+    };
+    defer hits.deinit();
+    try expect.equal(@as(usize, 2), hits.hits.len);
+    try testing.expectEqualStrings("notes/a.md", hits.hits[0].id);
+    try testing.expectEqualStrings("notes/b.md", hits.hits[1].id);
+}
+
+test "an empty id is an id" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const w = try Notes.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none });
+    defer w.deinit(io);
+    try w.add(io, .{ .path = "a", .body = "alpha" });
+    try w.add(io, .{ .path = "", .body = "alpha" });
+    _ = try w.commit(io);
+    try expectCommitted(tmp.dir, "alpha", &.{ "a", "" });
+    try w.delete("");
+    _ = try w.commit(io);
+    try expectCommitted(tmp.dir, "alpha", &.{"a"});
+}
+
+/// `Note`'s fields, its documents named by a number.
+const Numbered = struct {
+    number: u64,
+    path: []const u8,
+    body: []const u8,
+    pub const probe = .{ .id = .number, .fields = .{ .path = .{ .keyword = .{} }, .body = .{ .text = .{} } } };
+};
+
+test "an index of integer ids is not opened with text ids" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    {
+        const w = try probe.Index(Numbered).openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none });
+        defer w.deinit(io);
+        try w.add(io, .{ .number = 1, .path = "a", .body = "alpha" });
+        _ = try w.commit(io);
+    }
+    var d: probe.OpenDiagnostics = .{};
+    try expect.failure(error.SchemaMismatch, Notes.openReader(testing.allocator, io, tmp.dir, .{ .diagnostics = &d }));
+    try expect.equal(IdKind.integer, d.mismatch.what.id.recorded);
+    try expect.equal(IdKind.text, d.mismatch.what.id.asked);
+    d = .{};
+    try expect.failure(error.SchemaMismatch, Notes.openWriter(testing.allocator, io, tmp.dir, .{ .diagnostics = &d }));
+    try expect.equal(IdKind.integer, d.mismatch.what.id.recorded);
+}
+
+test "a text id past the limit is refused before anything is deleted, and deletes nothing" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const w = try Notes.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none, .limits = .{ .id_bytes = 4 } });
+    defer w.deinit(io);
+    try w.add(io, .{ .path = "four", .body = "alpha" });
+    try expect.failure(error.FieldTooLong, w.add(io, .{ .path = "fours", .body = "alpha" }));
+    try expect.failure(error.FieldTooLong, w.update(io, .{ .path = "fours", .body = "alpha" }));
+    try w.delete("fours");
+    _ = try w.commit(io);
+    try expectCommitted(tmp.dir, "alpha", &.{"four"});
 }
 
 const Event = struct {

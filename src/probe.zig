@@ -46,7 +46,8 @@ pub const StoredError = index.StoredError;
 /// A document's place in its segment.
 pub const DocId = ids.DocId;
 
-/// The id the program gives each document of type `Doc`.
+/// The id documents of type `Doc` are named by: `aegis.id.Id(Doc, u64)`, or
+/// `[]const u8` where the id field is one.
 pub const Id = ids.Id;
 
 /// The bounds on documents, terms and queries.

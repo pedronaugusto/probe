@@ -113,7 +113,7 @@ fn run(io: Io, scenario: Scenario) !void {
     var before = try open(hooked, dir, scenario);
     defer before.deinit();
     if (scenario == .merge) {
-        try w.delete(1);
+        try w.delete(.{ .integer = 1 });
         _ = try w.commit(hooked);
     }
     const last: u64 = if (scenario == .merge) 3 else 2;
@@ -128,7 +128,7 @@ fn run(io: Io, scenario: Scenario) !void {
         };
         switch (scenario) {
             .commit => {
-                for ([_]u64{ 1, 2 }) |id| try w.delete(id);
+                for ([_]u64{ 1, 2 }) |id| try w.delete(.{ .integer = id });
                 try add(&w, hooked, 3, 2);
                 _ = try w.commit(hooked);
             },
@@ -207,7 +207,7 @@ fn runSearch(io: Io, scenario: Scenario) !void {
     // Both documents, the one holding the phrase first.
     if (want.count != 2 or want.hits.len != 2 or want.hits[0].doc != 0) return error.NotTheAnswer;
     if (scenario == .merge) {
-        try w.delete(1);
+        try w.delete(.{ .integer = 1 });
         _ = try w.commit(hooked);
     }
     {
@@ -217,7 +217,7 @@ fn runSearch(io: Io, scenario: Scenario) !void {
         defer if (!awaited) search.cancel(hooked) catch |err| std.log.debug("task cleanup: {t}", .{err});
         switch (scenario) {
             .commit => {
-                for ([_]u64{ 1, 2 }) |id| try w.delete(id);
+                for ([_]u64{ 1, 2 }) |id| try w.delete(.{ .integer = id });
                 try add(&w, hooked, 3, 2);
                 _ = try w.commit(hooked);
             },

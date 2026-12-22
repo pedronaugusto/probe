@@ -33,6 +33,8 @@ const std = @import("std");
 const aegis = @import("aegis");
 const airlock = @import("airlock");
 const Schema = @import("Schema.zig");
+const IdKind = @import("ids.zig").Kind;
+const IdKey = @import("ids.zig").Key;
 const Manifest = @import("Manifest.zig");
 const Opened = @import("Opened.zig");
 const Held = @import("Held.zig");
@@ -57,6 +59,8 @@ pub const lock_name = ".lock";
 pub const temp_prefix = ".probe-";
 
 pub const Options = struct {
+    /// What the documents' ids are.
+    id: IdKind = .integer,
     /// The longest term the index holds, in bytes.
     term_bytes: u16 = 255,
     /// How far a commit's files reach before it returns.
@@ -115,8 +119,9 @@ const Live = struct {
     }
 };
 
-/// A delete of the segment being built: `id`'s documents below `upto`.
-const BufferedDelete = struct { id: u64, upto: u32 };
+/// A delete of the segment being built: `id`'s documents below `upto`. A
+/// text id is a copy on the segment's arena.
+const BufferedDelete = struct { id: IdKey, upto: u32 };
 
 const File = aegis.own.File;
 
@@ -167,7 +172,7 @@ pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, o
     errdefer w.dropSegments();
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const asked: committed.Asked = .{ .id = .integer, .fields = schema, .term_bytes = options.term_bytes, .mismatch = options.mismatch };
+    const asked: committed.Asked = .{ .id = options.id, .fields = schema, .term_bytes = options.term_bytes, .mismatch = options.mismatch };
     if (try committed.newestGeneration(io, dir)) |generation| {
         const m = committed.manifest(arena.allocator(), io, dir, generation, asked) catch |err| {
             committed.Failed.manifest(options.failed, generation);
@@ -178,7 +183,7 @@ pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, o
         try w.live.ensureTotalCapacity(gpa, m.segments.len);
         for (m.segments) |entry| {
             var held: Held.Handle = held: {
-                var opened = Opened.open(gpa, io, dir, schema, .integer, entry, options.max_block) catch |err| {
+                var opened = Opened.open(gpa, io, dir, schema, options.id, entry, options.max_block) catch |err| {
                     committed.Failed.segmentOf(options.failed, entry);
                     return err;
                 };
@@ -244,35 +249,53 @@ pub fn reader(w: *const Writer) Allocator.Error!Reader {
         .gpa = w.gpa,
         .dir = w.dir,
         .schema = w.schema,
-        .options = .{ .term_bytes = w.options.term_bytes, .max_block = w.options.max_block },
+        .options = .{ .id = w.options.id, .term_bytes = w.options.term_bytes, .max_block = w.options.max_block },
         .generation = w.generation,
         .segments = segments,
     };
 }
 
-/// Adds `doc`, a value for each field of the schema.
+/// Adds `doc`, a value for each field of the schema. Its bytes, a text id's
+/// among them, are copied.
 pub fn add(w: *Writer, io: Io, doc: write.Document) AddError!void {
-    if (w.building == null) w.building = try .init(w.gpa, w.schema, .integer, w.options.term_bytes);
+    if (w.building == null) w.building = try .init(w.gpa, w.schema, w.options.id, w.options.term_bytes);
     _ = try w.building.?.add(doc);
     for (doc.values) |v| w.building_bytes += switch (v) {
         .text, .keyword => |bytes| bytes.len,
         .numeric => 8,
     };
+    w.building_bytes += textBytes(doc.id);
     if (w.building_bytes >= w.options.buffer_bytes) try w.refresh(io);
 }
 
-/// Deletes every document of `id` added before it.
-pub fn delete(w: *Writer, id: u64) AddError!void {
+/// The bytes the segment being built holds of a text id.
+fn textBytes(id: IdKey) usize {
+    return switch (id) {
+        .integer => 0,
+        .text => |text| text.len,
+    };
+}
+
+/// Deletes every document of `id` added before it. A text id is copied where
+/// it is kept, and its bytes count with the documents'.
+pub fn delete(w: *Writer, id: IdKey) AddError!void {
     for (w.live.items) |*l| {
-        var docs = try l.segmentOf().docsOf(.{ .integer = id });
+        var docs = try l.segmentOf().docsOf(id);
         while (docs.next()) |doc| try l.delete(w.gpa, doc);
     }
-    if (w.building) |b| if (b.docs > 0) try w.buffered.append(w.gpa, .{ .id = id, .upto = b.docs });
+    const b = if (w.building) |*b| b else return;
+    if (b.docs == 0) return;
+    const kept: IdKey = switch (id) {
+        .integer => id,
+        .text => |text| .{ .text = try b.arena.allocator().dupe(u8, text) },
+    };
+    try w.buffered.append(w.gpa, .{ .id = kept, .upto = b.docs });
+    w.building_bytes += textBytes(kept);
 }
 
 /// Deletes every document of `doc`'s id, then adds `doc`.
 pub fn update(w: *Writer, io: Io, doc: write.Document) AddError!void {
-    try w.delete(doc.id.integer);
+    try w.delete(doc.id);
     try w.add(io, doc);
 }
 
@@ -304,7 +327,7 @@ pub fn refresh(w: *Writer, io: Io) AddError!void {
     var live: Live = .{ .number = number, .docs = b.docs, .held = held, .committed = false };
     errdefer if (live.deleted) |*d| d.deinit(w.gpa);
     for (w.buffered.items) |d| {
-        var docs = try seg.docsOf(.{ .integer = d.id });
+        var docs = try seg.docsOf(d.id);
         while (docs.next()) |doc| if (doc < d.upto) try live.delete(w.gpa, doc);
     }
     try w.live.append(w.gpa, live);
@@ -349,7 +372,7 @@ pub fn commit(w: *Writer, io: Io) CommitError!u64 {
         .generation = generation,
         .next_segment = w.next_segment,
         .term_bytes = w.options.term_bytes,
-        .id = .integer,
+        .id = w.options.id,
         .fields = try Manifest.fieldsOf(a, w.schema),
         .segments = entries.items,
     };
@@ -400,7 +423,7 @@ pub fn commit(w: *Writer, io: Io) CommitError!u64 {
 /// Segment `number`, of `docs` documents, held from its committed file.
 fn reopened(w: *const Writer, io: Io, number: u64, docs: u32) Opened.OpenError!Held.Handle {
     const entry: Manifest.Segment = .{ .number = number, .docs = docs };
-    var opened = try Opened.open(w.gpa, io, w.dir.get(), w.schema, .integer, entry, w.options.max_block);
+    var opened = try Opened.open(w.gpa, io, w.dir.get(), w.schema, w.options.id, entry, w.options.max_block);
     errdefer opened.deinit(w.gpa, io);
     return .create(w.gpa, .{ .gpa = w.gpa, .io = io, .number = number, .docs = docs, .from = .{ .file = opened } });
 }
@@ -531,7 +554,7 @@ pub fn mergeStep(w: *Writer, io: Io, diagnostic: ?*merge.Diagnostic) MergeError!
         .generation = generation,
         .next_segment = number + 1,
         .term_bytes = w.options.term_bytes,
-        .id = .integer,
+        .id = w.options.id,
         .fields = try Manifest.fieldsOf(a, w.schema),
         .segments = entries.items,
     };
@@ -607,7 +630,7 @@ fn prune(w: *Writer, io: Io) PruneError!void {
     // What the kept manifests name: each segment, and its deletions file.
     var named: std.AutoHashMapUnmanaged(files.Named, void) = .empty;
     for (generations.items[0..keep]) |g| {
-        const m = committed.manifest(a, io, dir, g, .{ .id = .integer, .fields = w.schema, .term_bytes = w.options.term_bytes }) catch |err| switch (err) {
+        const m = committed.manifest(a, io, dir, g, .{ .id = w.options.id, .fields = w.schema, .term_bytes = w.options.term_bytes }) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             error.OutOfMemory => return error.OutOfMemory,
             // A kept manifest that cannot be read keeps everything.

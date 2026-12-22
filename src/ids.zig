@@ -1,5 +1,5 @@
-//! The numbers probe hands out and takes back: a document's place in its
-//! segment, and the id the program gives each document.
+//! What names a document: its place in its segment, which probe gives it,
+//! and the id the program gives it.
 //!
 //! This file is internal. `probe.zig` is the package.
 const std = @import("std");
@@ -13,10 +13,12 @@ pub const SegmentDocs = struct {};
 /// columns.
 pub const DocId = aegis.handle.Index(SegmentDocs, u32);
 
-/// The id the program gives each document of type `Doc`, which `delete` and
-/// `update` name it by, and a hit carries.
+/// The id documents of type `Doc` are named by, which `delete` takes and a
+/// hit carries: `aegis.id.Id(Doc, u64)`, or `[]const u8` where the id field
+/// is one. It reads the type of that field, so the field itself is declared
+/// as `u64` or `aegis.id.Id(Doc, u64)`, never as this.
 pub fn Id(comptime Doc: type) type {
-    return aegis.id.Id(Doc, u64);
+    return if (@FieldType(Doc, @tagName(Doc.probe.id)) == []const u8) []const u8 else aegis.id.Id(Doc, u64);
 }
 
 /// What an index's ids are, as its manifest and each segment's ids section

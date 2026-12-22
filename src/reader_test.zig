@@ -108,7 +108,7 @@ test "a reopen holds again the segments it shares, and reads the deletions that 
     defer second.deinit();
     try expect.equal(@as(usize, 2), second.segments.len);
     try expect.equal(first.segments[0].held.aegis_block, second.segments[0].held.aegis_block);
-    try w.delete(1);
+    try w.delete(.{ .integer = 1 });
     _ = try w.commit(io);
     var third = try second.reopen(io);
     defer third.deinit();
@@ -135,7 +135,7 @@ test "a snapshot reads its documents after the writer removed their files" {
     _ = try w.commit(io);
     var r = try Reader.open(testing.allocator, io, tmp.dir, &schema, .{});
     defer r.deinit();
-    for (want) |d| try w.delete(d.id);
+    for (want) |d| try w.delete(.{ .integer = d.id });
     try add(&w, 1000, 1000);
     _ = try w.commit(io);
     var name_buffer: [segment.files.max_name_bytes]u8 = undefined;

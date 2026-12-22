@@ -66,11 +66,12 @@ pub const Value = union(enum) {
     numeric: u64,
 };
 
-/// A document of the snapshot: where it is, whether it is deleted, and its
-/// values by place.
+/// A document of the snapshot: where it is, its id's number, whether it is
+/// deleted, and its values by place.
 pub const Doc = struct {
     segment: u32,
     doc: u32,
+    id: u64,
     deleted: bool,
     values: []const Value,
 };

@@ -1,5 +1,5 @@
-//! The bounds on what probe takes from outside: a document, a term, a query
-//! and what a query may expand to. Each is checked before the work it
+//! The bounds on what probe takes from outside: a document, its id, a term,
+//! a query and what a query may expand to. Each is checked before the work it
 //! bounds, and passing one is an error named for it, never a slow call.
 //!
 //! This file is internal. `probe.zig` is the package.
@@ -7,6 +7,9 @@
 /// The most bytes of text one document's fields hold together
 /// (`error.FieldTooLong` past it, before it is analyzed).
 document_bytes: u32 = 16 * 1024 * 1024,
+/// The longest text id (`error.FieldTooLong` past it). A path is at most
+/// 4096 bytes on Linux.
+id_bytes: u32 = 4096,
 /// The longest term, in bytes: a longer word is indexed cut to it.
 term_bytes: u16 = 255,
 /// The most terms a prefix expands to (`error.TooManyTerms` past it).

@@ -2,7 +2,7 @@
 //! deletes, updates, refreshes, commits and reopens leaves the segments
 //! holding exactly the model's live documents, a reopen exactly the last
 //! commit's, and the directory no manifest past the retention nor a file
-//! none of the kept manifests names. A second writer is refused while the
+//! none of the kept manifests names; with ids of either kind. A second writer is refused while the
 //! first holds the lock.
 const std = @import("std");
 const shakedown = @import("shakedown");
@@ -12,6 +12,8 @@ const snapshots = @import("reader_test.zig");
 const Manifest = @import("Manifest.zig");
 const Schema = @import("Schema.zig");
 const segment = @import("segment.zig");
+const IdKind = @import("ids.zig").Kind;
+const reference = @import("testing/reference.zig");
 
 const testing = std.testing;
 const expect = @import("shakedown").expect;
@@ -53,7 +55,7 @@ fn expectUnchanged(taken: []const Taken) !void {
 
 /// The directory holds at most `keep` manifests, and no segment file that
 /// none of them names.
-fn expectPruned(dir: std.Io.Dir, keep: u8) !void {
+fn expectPruned(dir: std.Io.Dir, id_kind: IdKind, keep: u8) !void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -68,7 +70,7 @@ fn expectPruned(dir: std.Io.Dir, keep: u8) !void {
     for (generations.items) |g| {
         var name_buffer: [Manifest.name_bytes]u8 = undefined;
         const bytes = try dir.readFileAlloc(io, Manifest.name(&name_buffer, g), a, .unlimited);
-        const m = try Manifest.parse(a, .init(bytes), .{ .generation = g, .id = .integer, .fields = try Manifest.fieldsOf(a, &schema), .term_bytes = 255 });
+        const m = try Manifest.parse(a, .init(bytes), .{ .generation = g, .id = id_kind, .fields = try Manifest.fieldsOf(a, &schema), .term_bytes = 255 });
         for (m.segments) |s| {
             try numbers.put(a, s.number, {});
             if (s.deletions) |d| try deletions.put(a, .{ s.number, d.generation }, {});
@@ -87,13 +89,14 @@ const Op = enum { add, delete, update, refresh, commit, reopen, snapshot, open_r
 /// The most snapshots a run keeps open at once.
 const max_taken = 4;
 
-fn againstModel(_: void, case: *shakedown.Case) anyerror!void {
+fn againstModel(id_kind: IdKind, case: *shakedown.Case) anyerror!void {
     const s = case.source;
     const gpa = testing.allocator;
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const keep = gen.intRange(s, u8, 1, 3);
     const options: Writer.Options = .{
+        .id = id_kind,
         .keep_commits = keep,
         .buffer_bytes = gen.intRange(s, usize, 20, 400),
         .merge = .{ .max_merged_bytes = gen.intRange(s, u64, 2_000, 40_000), .segments_per_tier = 2, .max_merge_at_once = gen.intRange(s, u8, 2, 3), .floor_bytes = 1, .deletes_pct_allowed = 20 },
@@ -115,6 +118,11 @@ fn againstModel(_: void, case: *shakedown.Case) anyerror!void {
     var serial: u32 = 0;
     for (0..gen.intRange(s, usize, 1, 60)) |_| {
         const id = gen.intRange(s, u64, 0, 9);
+        // A text id's bytes are the caller's, and gone after the call that
+        // takes them: what the writer keeps is its own.
+        var id_buffer: [reference.id_bytes]u8 = undefined;
+        defer @memset(&id_buffer, 0xaa);
+        const key = reference.idOf(&id_buffer, id_kind, id);
         switch (gen.enumValue(s, Op)) {
             .add, .update => |op| {
                 if (op == .update) try deleteFrom(&current, id);
@@ -123,13 +131,13 @@ fn againstModel(_: void, case: *shakedown.Case) anyerror!void {
                     .{ .text = words[gen.intRange(s, usize, 0, words.len - 1)] },
                     .{ .keyword = try std.mem.print(&serial_text, "{d}", .{serial}) },
                 };
-                const doc: segment.write.Document = .{ .id = .{ .integer = id }, .values = &values };
+                const doc: segment.write.Document = .{ .id = key, .values = &values };
                 if (op == .update) try w.update(io, doc) else try w.add(io, doc);
                 try current.append(gpa, .{ .id = id, .serial = serial });
                 serial += 1;
             },
             .delete => {
-                try w.delete(id);
+                try w.delete(key);
                 try deleteFrom(&current, id);
             },
             .refresh => {
@@ -142,7 +150,7 @@ fn againstModel(_: void, case: *shakedown.Case) anyerror!void {
                 try committed.appendSlice(gpa, current.items);
                 any_commit = true;
                 try expectHolds(&w, current.items);
-                try expectPruned(tmp.dir, keep);
+                try expectPruned(tmp.dir, id_kind, keep);
                 try expectUnchanged(taken.items);
             },
             .reopen => {
@@ -163,18 +171,18 @@ fn againstModel(_: void, case: *shakedown.Case) anyerror!void {
                 _ = try w.mergeStep(io, null);
                 try w.refresh(io);
                 try expectHolds(&w, current.items);
-                try expectPruned(tmp.dir, keep);
+                try expectPruned(tmp.dir, id_kind, keep);
                 try expectUnchanged(taken.items);
             },
             .open_reader, .reopen_reader => |op| {
                 if (!any_commit) {
-                    try expect.failure(error.NotFound, Reader.open(gpa, io, tmp.dir, &schema, .{}));
+                    try expect.failure(error.NotFound, Reader.open(gpa, io, tmp.dir, &schema, .{ .id = id_kind }));
                     continue;
                 }
                 const r = if (op == .reopen_reader and taken.items.len > 0)
                     try taken.items[taken.items.len - 1].reader.reopen(io)
                 else
-                    try Reader.open(gpa, io, tmp.dir, &schema, .{});
+                    try Reader.open(gpa, io, tmp.dir, &schema, .{ .id = id_kind });
                 try take(&taken, r, committed.items);
             },
         }
@@ -207,7 +215,25 @@ fn deleteFrom(docs: *std.ArrayList(Doc), id: u64) !void {
 }
 
 test "a writer's segments hold its model's documents through adds, deletes, updates, refreshes, commits and reopens" {
-    try shakedown.check(testing.allocator, {}, againstModel, .{ .seed = 0x77726974, .cases = 150 });
+    for (std.enums.values(IdKind)) |id_kind| {
+        try shakedown.check(testing.allocator, id_kind, againstModel, .{ .seed = 0x77726974, .cases = 150 });
+    }
+}
+
+test "the bytes of text ids, added and deleted, count toward the buffer" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var w: Writer = try .open(testing.allocator, io, tmp.dir, &schema, .{ .id = .text, .buffer_bytes = 100 });
+    defer w.deinit(io);
+    const values = [_]segment.write.Value{ .{ .text = "" }, .{ .keyword = "" } };
+    const path: [40]u8 = @splat('a');
+    // 40 bytes of an id added and 40 of one deleted, then 40 more pass 100.
+    try w.add(io, .{ .id = .{ .text = &path }, .values = &values });
+    try w.delete(.{ .text = &path });
+    try expect.equal(@as(usize, 0), w.live.items.len);
+    try w.add(io, .{ .id = .{ .text = &path }, .values = &values });
+    try expect.equal(@as(usize, 1), w.live.items.len);
+    try expect.equal(@as(u32, 1), w.live.items[0].deleted_count);
 }
 
 test "a second writer of a directory is refused while the first holds its lock" {
