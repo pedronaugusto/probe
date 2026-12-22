@@ -434,14 +434,23 @@ test "an index of integer ids is not opened with text ids" {
 test "a text id past the limit is refused before anything is deleted, and deletes nothing" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
+    // Added under a longer limit, so an update that deleted first would
+    // take it.
+    {
+        const w = try Notes.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none, .limits = .{ .id_bytes = 5 } });
+        defer w.deinit(io);
+        try w.add(io, .{ .path = "fives", .body = "alpha" });
+        _ = try w.commit(io);
+    }
     const w = try Notes.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none, .limits = .{ .id_bytes = 4 } });
     defer w.deinit(io);
     try w.add(io, .{ .path = "four", .body = "alpha" });
-    try expect.failure(error.FieldTooLong, w.add(io, .{ .path = "fours", .body = "alpha" }));
-    try expect.failure(error.FieldTooLong, w.update(io, .{ .path = "fours", .body = "alpha" }));
-    try w.delete("fours");
+    try expect.failure(error.FieldTooLong, w.add(io, .{ .path = "fives", .body = "alpha" }));
+    try expect.failure(error.FieldTooLong, w.update(io, .{ .path = "fives", .body = "alpha" }));
+    // An id longer than any added is no document's.
+    try w.delete("four and more");
     _ = try w.commit(io);
-    try expectCommitted(tmp.dir, "alpha", &.{"four"});
+    try expectCommitted(tmp.dir, "alpha", &.{ "fives", "four" });
 }
 
 const Event = struct {
