@@ -14,7 +14,7 @@ const query = @import("query.zig");
 pub const Index = index.Index;
 
 /// Why an index did not open, and on which file.
-pub const OpenDiagnostic = index.OpenDiagnostic;
+pub const OpenDiagnostics = index.OpenDiagnostics;
 
 /// Which segment of which snapshot a hit is of.
 pub const SegmentRef = index.SegmentRef;
@@ -26,7 +26,7 @@ pub const Total = index.Total;
 pub const MergeReport = index.MergeReport;
 
 /// Where and why a query does not read.
-pub const QueryDiagnostic = query.parse.Diagnostic;
+pub const QueryDiagnostics = query.parse.Diagnostics;
 
 /// Why a query does not read.
 pub const QueryProblem = query.parse.Problem;

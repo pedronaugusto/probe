@@ -58,7 +58,7 @@ fn found(r: *Index.Reader, q: *Index.Query, out: []u64) ![]u64 {
 }
 
 fn expectFinds(r: *Index.Reader, text: []const u8, want: []const u64) !void {
-    var q = try Index.Query.parse(testing.allocator, .init(text), .{});
+    var q = try Index.Query.parse(testing.allocator, text, .{});
     defer q.deinit();
     var buffer: [notes.len]u64 = undefined;
     expect.equalSlices(u64, want, try found(r, &q, &buffer)) catch |err| {
@@ -112,10 +112,10 @@ test "a pattern that does not read, or on a numeric field, is refused where it s
         .{ "code:/[z-a]/", .invalid_pattern, 5 },
         .{ "n:/1/", .wrong_kind, 2 },
     }) |case| {
-        var diagnostic: probe.QueryDiagnostic = .{};
-        try expect.failure(error.Invalid, Index.Query.parse(testing.allocator, .init(case[0]), .{ .diagnostic = &diagnostic }));
-        try expect.equal(case[1], diagnostic.problem);
-        try expect.equal(case[2], diagnostic.offset);
+        var diagnostics: probe.QueryDiagnostics = .{};
+        try expect.failure(error.Invalid, Index.Query.parse(testing.allocator, case[0], .{ .diagnostics = &diagnostics }));
+        try expect.equal(case[1], diagnostics.problem);
+        try expect.equal(case[2], diagnostics.offset);
     }
 }
 

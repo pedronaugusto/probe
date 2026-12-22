@@ -27,7 +27,7 @@ fn roundTrip(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) !void {
     _ = try w.commit(io);
     const r = try w.reader();
     defer r.deinit();
-    var q = try Index.Query.parse(gpa, .init("level:ERR disk"), .{});
+    var q = try Index.Query.parse(gpa, "level:ERR disk", .{});
     defer q.deinit();
     var hits = try r.search(io, &q, .{});
     defer hits.deinit();

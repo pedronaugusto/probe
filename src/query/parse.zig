@@ -32,7 +32,7 @@
 //!
 //! The text is `input.Untrusted`. What does not read is `error.Invalid`,
 //! a query past `Limits.clauses` nodes `error.TooManyClauses` and past
-//! `Limits.depth` `error.TooDeep`, each with a `Diagnostic` at the byte it
+//! `Limits.depth` `error.TooDeep`, each with `Diagnostics` at the byte it
 //! is found at; the reader nests no deeper than `Limits.depth`. A query
 //! with no clause left (empty, or words that analyze to nothing) matches
 //! nothing.
@@ -77,7 +77,7 @@ pub const Problem = enum {
 };
 
 /// Where a query does not read, and why.
-pub const Diagnostic = struct {
+pub const Diagnostics = struct {
     offset: usize = 0,
     problem: Problem = .unexpected,
 };
@@ -88,7 +88,7 @@ pub const Options = struct {
     fields: ?[]const []const u8 = null,
     limits: Limits = .{},
     /// Told where and why the query does not read.
-    diagnostic: ?*Diagnostic = null,
+    diagnostics: ?*Diagnostics = null,
 };
 
 /// The tree of `text`, a query of `schema`, its nodes and terms on an arena
@@ -111,7 +111,7 @@ fn read(c: Context, text: []const u8) Error!Tree {
         .arena = arena,
         .schema = c.schema,
         .limits = c.options.limits,
-        .diagnostic = c.options.diagnostic,
+        .diagnostics = c.options.diagnostics,
         .text = text,
         .term = try arena.alloc(u8, c.options.limits.term_bytes),
         .defaults = undefined,
@@ -135,7 +135,7 @@ const Parser = struct {
     arena: Allocator,
     schema: []const Schema.Field,
     limits: Limits,
-    diagnostic: ?*Diagnostic,
+    diagnostics: ?*Diagnostics,
     text: []const u8,
     at: usize = 0,
     /// Where analysis writes a term.
@@ -148,7 +148,7 @@ const Parser = struct {
     depth: u32 = 0,
 
     fn fail(p: *Parser, offset: usize, problem: Problem, err: Error) Error {
-        if (p.diagnostic) |d| d.* = .{ .offset = offset, .problem = problem };
+        if (p.diagnostics) |d| d.* = .{ .offset = offset, .problem = problem };
         return err;
     }
 
@@ -591,5 +591,5 @@ pub fn phraseClause(arena: Allocator, schema: []const Schema.Field, limits: Limi
 }
 
 fn builder(arena: Allocator, schema: []const Schema.Field, limits: Limits) Allocator.Error!Parser {
-    return .{ .arena = arena, .schema = schema, .limits = limits, .diagnostic = null, .text = "", .term = try arena.alloc(u8, limits.term_bytes), .defaults = &.{} };
+    return .{ .arena = arena, .schema = schema, .limits = limits, .diagnostics = null, .text = "", .term = try arena.alloc(u8, limits.term_bytes), .defaults = &.{} };
 }

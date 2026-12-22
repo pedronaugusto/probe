@@ -51,7 +51,7 @@ fn filled(dir: std.Io.Dir) !*Index.Writer {
 }
 
 fn parsed(text: []const u8) !Index.Query {
-    return Index.Query.parse(testing.allocator, .init(text), .{});
+    return Index.Query.parse(testing.allocator, text, .{});
 }
 
 fn seqs(hits: []const Index.Hit, out: []u64) []u64 {
@@ -221,8 +221,8 @@ test "an index that does not open says why, and on which file" {
         defer w.deinit(io);
         try expect.failure(error.Locked, Index.openWriter(testing.allocator, io, tmp.dir, .{}));
     }
-    var d: probe.OpenDiagnostic = .{};
-    try expect.failure(error.SchemaMismatch, probe.Index(Other).openReader(testing.allocator, io, tmp.dir, .{ .diagnostic = &d }));
+    var d: probe.OpenDiagnostics = .{};
+    try expect.failure(error.SchemaMismatch, probe.Index(Other).openReader(testing.allocator, io, tmp.dir, .{ .diagnostics = &d }));
     try testing.expectEqualStrings("at", d.mismatch.what.field.recorded.?.name);
     // A segment file cut short: refused, and named.
     var it = tmp.dir.iterate();
@@ -234,7 +234,7 @@ test "an index that does not open says why, and on which file" {
     try file.setLength(io, 40);
     file.close(io);
     d = .{};
-    try expect.failure(error.Corrupt, Index.openReader(testing.allocator, io, tmp.dir, .{ .diagnostic = &d }));
+    try expect.failure(error.Corrupt, Index.openReader(testing.allocator, io, tmp.dir, .{ .diagnostics = &d }));
     try testing.expectEqualStrings(name, d.file().?);
 }
 

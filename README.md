@@ -47,7 +47,7 @@ const r = try Index.openReader(gpa, io, dir, .{});
 defer r.deinit();
 std.debug.assert(r.generation() == generation);
 // An identifier's parts find it, as a phrase of words does.
-var q = try Index.Query.parse(gpa, .init("level:ERR \"parse span\""), .{});
+var q = try Index.Query.parse(gpa, "level:ERR \"parse span\"", .{});
 defer q.deinit();
 var hits = try r.search(io, &q, .{});
 defer hits.deinit();

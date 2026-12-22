@@ -10,6 +10,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Breaking: `Writer.commit` returns `u64`, the commit's generation: `const generation = try w.commit(io);`.
 - Breaking: `Writer.mergeStep` returns `?MergeReport`: null when no merge is due.
+- Breaking: `Query.parse` takes `[]const u8`: `Index.Query.parse(gpa, "level:ERR disk", .{})`.
+- Breaking: `OpenDiagnostic` is `OpenDiagnostics`, and `Options.diagnostic` and `ReadOptions.diagnostic` are `diagnostics`.
+- Breaking: `QueryDiagnostic` is `QueryDiagnostics`, and `Query.ParseOptions.diagnostic` is `diagnostics`.
 
 ## [0.1.1] - 2026-12-20
 

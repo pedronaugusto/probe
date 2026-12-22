@@ -25,12 +25,12 @@ const Node = query.Tree.Node;
 /// Why an index did not open, and on which file: the first field or limit
 /// that differs for `SchemaMismatch`, the file a check refused for the
 /// others where it is known.
-pub const OpenDiagnostic = struct {
+pub const OpenDiagnostics = struct {
     mismatch: Manifest.Mismatch = .{},
     failed: committed.Failed = .{},
 
     /// The file the open failed on, if known.
-    pub fn file(d: *const OpenDiagnostic) ?[]const u8 {
+    pub fn file(d: *const OpenDiagnostics) ?[]const u8 {
         return if (d.failed.len == 0) null else d.failed.name();
     }
 };
@@ -89,7 +89,7 @@ pub fn Index(comptime Doc: type) type {
             /// The commits whose files stay for other processes' readers.
             keep_commits: aegis.int.Ranged(u8, 1, 64) = .literal(2),
             /// Told why the index did not open.
-            diagnostic: ?*OpenDiagnostic = null,
+            diagnostics: ?*OpenDiagnostics = null,
         };
 
         pub const ReadOptions = struct {
@@ -97,7 +97,7 @@ pub fn Index(comptime Doc: type) type {
             /// How many times a manifest whose files went is read again.
             retries: u8 = 8,
             /// Told why the index did not open.
-            diagnostic: ?*OpenDiagnostic = null,
+            diagnostics: ?*OpenDiagnostics = null,
         };
 
         /// The place of `field` among the declared ones.
@@ -112,7 +112,7 @@ pub fn Index(comptime Doc: type) type {
         pub fn openWriter(gpa: Allocator, io: Io, dir: Io.Dir, options: Options) OpenError!*Writer {
             const w = try gpa.create(Writer);
             errdefer gpa.destroy(w);
-            const d = options.diagnostic;
+            const d = options.diagnostics;
             w.* = .{
                 .gpa = gpa,
                 .limits = options.limits,
@@ -131,7 +131,7 @@ pub fn Index(comptime Doc: type) type {
 
         /// Opens the newest commit and every file it names.
         pub fn openReader(gpa: Allocator, io: Io, dir: Io.Dir, options: ReadOptions) OpenError!*Reader {
-            const d = options.diagnostic;
+            const d = options.diagnostics;
             const inner = try InnerReader.open(gpa, io, dir, fields, .{
                 .term_bytes = options.limits.term_bytes,
                 .retries = options.retries,
@@ -394,17 +394,19 @@ pub fn Index(comptime Doc: type) type {
                 fields: ?[]const Field = null,
                 limits: Limits = .{},
                 /// Told where and why the query does not read.
-                diagnostic: ?*query.parse.Diagnostic = null,
+                diagnostics: ?*query.parse.Diagnostics = null,
             };
 
-            pub fn parse(gpa: Allocator, text: aegis.input.Untrusted([]const u8), options: ParseOptions) QueryParseError!Query {
+            /// `text` read as a query of the language. Nothing of `text` is
+            /// kept: the query holds its own copy of each term.
+            pub fn parse(gpa: Allocator, text: []const u8, options: ParseOptions) QueryParseError!Query {
                 var names: [fields.len][]const u8 = undefined;
                 const named: ?[]const []const u8 = if (options.fields) |list| n: {
                     if (list.len > names.len) return error.Invalid;
                     for (list, names[0..list.len]) |f, *name| name.* = @tagName(f);
                     break :n names[0..list.len];
                 } else null;
-                return .{ .tree = try query.parse.parse(gpa, fields, text, .{ .fields = named, .limits = options.limits, .diagnostic = options.diagnostic }) };
+                return .{ .tree = try query.parse.parse(gpa, fields, .init(text), .{ .fields = named, .limits = options.limits, .diagnostics = options.diagnostics }) };
             }
 
             pub fn deinit(q: *Query) void {

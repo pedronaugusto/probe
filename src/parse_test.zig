@@ -120,8 +120,8 @@ test "each form of the language reads as its tree" {
 }
 
 fn expectFails(text: []const u8, err: parse.Error, offset: usize, problem: parse.Problem) !void {
-    var d: parse.Diagnostic = .{};
-    try expect.failure(err, read(text, .{ .diagnostic = &d, .limits = .{ .clauses = 8, .depth = 4 } }));
+    var d: parse.Diagnostics = .{};
+    try expect.failure(err, read(text, .{ .diagnostics = &d, .limits = .{ .clauses = 8, .depth = 4 } }));
     try expect.equal(offset, d.offset);
     try expect.equal(problem, d.problem);
 }
@@ -145,7 +145,7 @@ test "a query that does not read says where and why" {
 }
 
 /// Any bytes read as a tree of the schema within the limits, or as an
-/// error whose diagnostic lies inside the text.
+/// error whose diagnostics lie inside the text.
 fn readsAnyBytes(_: void, case: *shakedown.Case) anyerror!void {
     var buffer: [96]u8 = undefined;
     // Bytes of the language's alphabet often, any bytes at times.
@@ -153,8 +153,8 @@ fn readsAnyBytes(_: void, case: *shakedown.Case) anyerror!void {
     const len = gen.intRange(case.source, usize, 0, buffer.len);
     for (buffer[0..len]) |*b| b.* = if (gen.intRange(case.source, u8, 0, 7) == 0) gen.int(case.source, u8) else alphabet[gen.intRange(case.source, usize, 0, alphabet.len - 1)];
     const limits: Limits = .{ .clauses = 12, .depth = 5 };
-    var d: parse.Diagnostic = .{ .offset = std.math.maxInt(usize) };
-    if (read(buffer[0..len], .{ .limits = limits, .diagnostic = &d })) |t| {
+    var d: parse.Diagnostics = .{ .offset = std.math.maxInt(usize) };
+    if (read(buffer[0..len], .{ .limits = limits, .diagnostics = &d })) |t| {
         var tree = t;
         defer tree.deinit();
         try Tree.check(&tree.root, &schema, limits);
