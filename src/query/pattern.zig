@@ -35,7 +35,7 @@ pub fn options(fold: bool) spectra.Regex.Options {
 /// of `longest` bytes.
 pub fn prepare(arena: Allocator, pattern: []const u8, fold: bool, longest: usize) error{ Invalid, OutOfMemory }![]const u8 {
     const source = if (fold) try folded(arena, pattern) else try arena.dupe(u8, pattern);
-    var re = spectra.Regex.compile(arena, .init(source), options(fold)) catch |err| return switch (err) {
+    var re = spectra.Regex.compile(arena, source, options(fold)) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.Invalid, error.Unsupported, error.TooLarge => error.Invalid,
     };

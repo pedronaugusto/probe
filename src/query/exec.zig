@@ -1034,7 +1034,7 @@ const Compiled = struct {
 
     fn of(arena: Allocator, r: Tree.Regex) Error!*Compiled {
         const c = try arena.create(Compiled);
-        c.* = .{ .regex = spectra.Regex.compile(arena, .init(r.pattern), pattern.options(r.fold)) catch |err| switch (err) {
+        c.* = .{ .regex = spectra.Regex.compile(arena, r.pattern, pattern.options(r.fold)) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Invalid, error.Unsupported, error.TooLarge => aegis.assert.never("the parser compiled the pattern"),
         } };
@@ -1115,7 +1115,7 @@ const Matcher = struct {
         }
         const c = m.compiled;
         if (c.search == null) c.search = try c.regex.cache(m.arena);
-        const found = c.regex.find(&c.search.?, .{ .haystack = key, .span = .{ .start = 0, .end = key.len }, .whole = true }) catch
+        const found = c.regex.find(&c.search.?, key, .{ .anchored = .both }) catch
             aegis.assert.never("the parser refused a pattern whose lookaround a term could pass");
         return found != null;
     }

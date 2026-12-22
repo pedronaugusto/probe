@@ -90,7 +90,7 @@ pub const Snapshot = struct {
         const slot = try s.matches.getOrPut(s.arena, key);
         if (slot.found_existing) return slot.value_ptr;
         slot.value_ptr.* = .empty;
-        var re = spectra.Regex.compile(s.arena, .init(x.pattern), query.pattern.options(x.fold)) catch |err| switch (err) {
+        var re = spectra.Regex.compile(s.arena, x.pattern, query.pattern.options(x.fold)) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => unreachable, // unreachable: the parser compiled it
         };
@@ -99,7 +99,7 @@ pub const Snapshot = struct {
         defer c.deinit();
         var it = s.dfs[x.field].keyIterator();
         while (it.next()) |term| {
-            const found = re.find(&c, .{ .haystack = term.*, .span = .{ .start = 0, .end = term.len }, .whole = true }) catch unreachable; // unreachable: no lookaround in these patterns
+            const found = re.find(&c, term.*, .{ .anchored = .both }) catch unreachable; // unreachable: no lookaround in these patterns
             if (found != null) try slot.value_ptr.put(s.arena, term.*, {});
         }
         return slot.value_ptr;
