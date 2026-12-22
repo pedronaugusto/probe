@@ -5,12 +5,13 @@
 //! A file that is not there is `error.NotFound`: a writer removed it after
 //! the manifest that named it was read, or the manifest after it was
 //! listed. Every other refusal is the file's own (`Corrupt`,
-//! `VersionTooNew`, `SchemaMismatch`) or the read's (`ReadFailed`,
-//! `Canceled`).
+//! `VersionTooOld`, `VersionTooNew`, `SchemaMismatch`) or the read's
+//! (`ReadFailed`, `Canceled`).
 //!
 //! This file is internal. `probe.zig` is the package.
 const std = @import("std");
 const Schema = @import("Schema.zig");
+const IdKind = @import("ids.zig").Kind;
 const Manifest = @import("Manifest.zig");
 const bitmap = @import("encoding.zig").bitmap;
 const segment = @import("segment.zig");
@@ -19,7 +20,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const files = segment.files;
 
-pub const Error = error{ NotFound, Corrupt, VersionTooNew, SchemaMismatch, ReadFailed, Canceled, OutOfMemory };
+pub const Error = error{ NotFound, Corrupt, VersionTooOld, VersionTooNew, SchemaMismatch, ReadFailed, Canceled, OutOfMemory };
 
 /// The file an open failed on: the manifest, a segment or a deletions
 /// file, by name.
@@ -58,9 +59,10 @@ pub const Failed = struct {
     }
 };
 
-/// What a manifest is read against: the schema and term length the reader
-/// asks for, and where what differs is told.
+/// What a manifest is read against: the ids' kind, the schema and the term
+/// length the reader asks for, and where what differs is told.
 pub const Asked = struct {
+    id: IdKind,
     fields: []const Schema.Field,
     term_bytes: u16,
     mismatch: ?*Manifest.Mismatch = null,
@@ -93,6 +95,7 @@ pub fn manifest(arena: Allocator, io: Io, dir: Io.Dir, generation: u64, asked: A
     const bytes = try segment.source.readWhole(io, file, arena);
     return Manifest.parse(arena, .init(bytes), .{
         .generation = generation,
+        .id = asked.id,
         .fields = try Manifest.fieldsOf(arena, asked.fields),
         .term_bytes = asked.term_bytes,
         .mismatch = asked.mismatch,

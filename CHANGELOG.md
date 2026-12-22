@@ -13,6 +13,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Breaking: `Query.parse` takes `[]const u8`: `Index.Query.parse(gpa, "level:ERR disk", .{})`.
 - Breaking: `OpenDiagnostic` is `OpenDiagnostics`, and `Options.diagnostic` and `ReadOptions.diagnostic` are `diagnostics`.
 - Breaking: `QueryDiagnostic` is `QueryDiagnostics`, and `Query.ParseOptions.diagnostic` is `diagnostics`.
+- Breaking: `OpenDiagnostics.mismatch.what` gains `id`, the ids' kind as recorded and as asked: a switch over it needs an arm.
+- Breaking: `OpenError` gains `VersionTooOld`, an index written before format 2, to be built again.
+- Breaking: segments and manifests are format 2, which records what the documents' ids are; an index of 0.1 is refused as `VersionTooOld` and is built again.
 
 ## [0.1.1] - 2026-12-20
 

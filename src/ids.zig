@@ -17,3 +17,12 @@ pub const DocId = aegis.handle.Index(SegmentDocs, u32);
 pub fn Id(comptime Doc: type) type {
     return aegis.id.Id(Doc, u64);
 }
+
+/// What an index's ids are, as its manifest and each segment's ids section
+/// record it. Its values are the files'.
+pub const Kind = enum(u8) {
+    /// A `u64` each.
+    integer = 0,
+    /// A text each, any bytes.
+    text = 1,
+};

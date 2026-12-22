@@ -75,7 +75,7 @@ pub const Options = struct {
     merge: merge.Policy = .{},
 };
 
-pub const OpenError = error{ Locked, NotFound, Corrupt, VersionTooNew, SchemaMismatch, ReadFailed, WriteFailed, Canceled, OutOfMemory };
+pub const OpenError = error{ Locked, NotFound, Corrupt, VersionTooOld, VersionTooNew, SchemaMismatch, ReadFailed, WriteFailed, Canceled, OutOfMemory };
 pub const AddError = error{ Corrupt, ReadFailed, Canceled, OutOfMemory };
 pub const CommitError = AddError || airlock.Batch.Error || error{WriteFailed};
 
@@ -167,7 +167,7 @@ pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, o
     errdefer w.dropSegments();
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const asked: committed.Asked = .{ .fields = schema, .term_bytes = options.term_bytes, .mismatch = options.mismatch };
+    const asked: committed.Asked = .{ .id = .integer, .fields = schema, .term_bytes = options.term_bytes, .mismatch = options.mismatch };
     if (try committed.newestGeneration(io, dir)) |generation| {
         const m = committed.manifest(arena.allocator(), io, dir, generation, asked) catch |err| {
             committed.Failed.manifest(options.failed, generation);
@@ -349,6 +349,7 @@ pub fn commit(w: *Writer, io: Io) CommitError!u64 {
         .generation = generation,
         .next_segment = w.next_segment,
         .term_bytes = w.options.term_bytes,
+        .id = .integer,
         .fields = try Manifest.fieldsOf(a, w.schema),
         .segments = entries.items,
     };
@@ -530,6 +531,7 @@ pub fn mergeStep(w: *Writer, io: Io, diagnostic: ?*merge.Diagnostic) MergeError!
         .generation = generation,
         .next_segment = number + 1,
         .term_bytes = w.options.term_bytes,
+        .id = .integer,
         .fields = try Manifest.fieldsOf(a, w.schema),
         .segments = entries.items,
     };
@@ -605,7 +607,7 @@ fn prune(w: *Writer, io: Io) PruneError!void {
     // What the kept manifests name: each segment, and its deletions file.
     var named: std.AutoHashMapUnmanaged(files.Named, void) = .empty;
     for (generations.items[0..keep]) |g| {
-        const m = committed.manifest(a, io, dir, g, .{ .fields = w.schema, .term_bytes = w.options.term_bytes }) catch |err| switch (err) {
+        const m = committed.manifest(a, io, dir, g, .{ .id = .integer, .fields = w.schema, .term_bytes = w.options.term_bytes }) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             error.OutOfMemory => return error.OutOfMemory,
             // A kept manifest that cannot be read keeps everything.

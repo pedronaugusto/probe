@@ -15,6 +15,7 @@
 //! This file is internal. `probe.zig` is the package.
 const std = @import("std");
 const Schema = @import("../Schema.zig");
+const IdKind = @import("../ids.zig").Kind;
 const fst = @import("../encoding/fst.zig");
 const varint = @import("../encoding/varint.zig");
 const postings = @import("postings.zig");
@@ -97,6 +98,8 @@ pub const Segment = struct {
     pub fn parse(gpa: Allocator, io: Io, bodies: Bodies, schema: []const Schema.Field, max_block: u32) (Error || Allocator.Error)!Segment {
         var at: usize = 0;
         const docs: u32 = @intCast(try varint.readAtMost(bodies.ids, &at, std.math.maxInt(u32)));
+        if (at == bodies.ids.len or bodies.ids[at] != @backingInt(IdKind.integer)) return error.Corrupt;
+        at += 1;
         const column_bytes = @as(usize, docs) * 8;
         if (column_bytes > bodies.ids.len - at) return error.Corrupt;
         const id_column = bodies.ids[at..][0..column_bytes];

@@ -8,26 +8,28 @@
 //! newest generation is the index; older ones stay for the readers of
 //! other processes until the writer's retention lets them go.
 //!
-//! What is read is checked: a format this build reads (`VersionTooNew`
-//! otherwise), the generation the name says, the schema and term length
-//! the index is opened with (`SchemaMismatch` otherwise), segment numbers
-//! rising and below the next one to be given, each segment holding a
-//! document, and deletions each counting at least one document and fewer
-//! than the segment's, of a generation no later than the manifest's. Bytes
-//! that break a rule are `error.Corrupt`. A segment's files carry their own
-//! checksums; the manifest's checks are its structure's.
+//! What is read is checked: the format this build reads (`VersionTooOld`
+//! or `VersionTooNew` otherwise), the generation the name says, the ids'
+//! kind, the fields and the term length the index is opened with
+//! (`SchemaMismatch` otherwise), segment numbers rising and below the next
+//! one to be given, each segment holding a document, and deletions each
+//! counting at least one document and fewer than the segment's, of a
+//! generation no later than the manifest's. Bytes that break a rule are
+//! `error.Corrupt`. A segment's files carry their own checksums; the
+//! manifest's checks are its structure's.
 //!
 //! This file is internal. `probe.zig` is the package.
 const std = @import("std");
 const aegis = @import("aegis");
 const strand = @import("strand");
 const Schema = @import("Schema.zig");
+const IdKind = @import("ids.zig").Kind;
 
 const Allocator = std.mem.Allocator;
 const Manifest = @This();
 
-/// The format this build writes, and the newest it reads.
-pub const current_format: u16 = 1;
+/// The format this build writes, and the only one it reads.
+pub const current_format: u16 = 2;
 
 format: u16 = current_format,
 /// The commit's generation: each commit's is one past the one before.
@@ -36,6 +38,8 @@ generation: u64,
 next_segment: u64,
 /// The longest term the index holds, in bytes (`Limits.term_bytes`).
 term_bytes: u16,
+/// What the documents' ids are.
+id: IdKind,
 fields: []const Field,
 segments: []const Segment,
 
@@ -121,10 +125,12 @@ pub fn write(m: Manifest, out: *std.Io.Writer) WriteError!void {
 pub const ParseError = error{
     /// Not a manifest, or one that breaks a rule.
     Corrupt,
+    /// A format before this build's: the index is to be built again.
+    VersionTooOld,
     /// A format newer than this build reads.
     VersionTooNew,
-    /// Written with other fields or another term length than the index is
-    /// opened with.
+    /// Written with ids of another kind, other fields or another term
+    /// length than the index is opened with.
     SchemaMismatch,
     OutOfMemory,
 };
@@ -133,15 +139,17 @@ pub const ParseError = error{
 pub const Expected = struct {
     /// The generation its name says.
     generation: u64,
+    id: IdKind,
     fields: []const Field,
     term_bytes: u16,
     /// Told what differs when the manifest is `SchemaMismatch`.
     mismatch: ?*Mismatch = null,
 };
 
-/// What differs in a manifest that is `SchemaMismatch`: the first field, by
-/// place, recorded otherwise than asked or held by one of them alone, or
-/// else the term length; each as recorded and as asked.
+/// What differs in a manifest that is `SchemaMismatch`: the ids' kind, or
+/// else the first field, by place, recorded otherwise than asked or held by
+/// one of them alone, or else the term length; each as recorded and as
+/// asked.
 pub const Mismatch = struct {
     what: What = undefined,
     /// Holds the recorded field's name, cut to its length.
@@ -150,6 +158,8 @@ pub const Mismatch = struct {
     pub const max_name_bytes = 128;
 
     pub const What = union(enum) {
+        /// What the documents' ids are.
+        id: struct { recorded: IdKind, asked: IdKind },
         /// A side that has no field at `place` is null.
         field: struct { place: usize, recorded: ?Field, asked: ?Field },
         term_bytes: struct { recorded: u16, asked: u16 },
@@ -167,19 +177,25 @@ pub fn parse(arena: Allocator, bytes: aegis.input.Untrusted([]const u8), expecte
 }
 
 fn read(c: Context, bytes: []const u8) ParseError!Manifest {
-    // The format first, so a newer manifest is told from a broken one.
+    // The format first, so an older or a newer manifest is told from a
+    // broken one.
     const Format = struct { format: u16 };
     const format = strand.json.parseLeaky(Format, c.arena, bytes, .{ .ignore_unknown_fields = true }, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.Corrupt,
     };
     if (format.format == 0) return error.Corrupt;
+    if (format.format < current_format) return error.VersionTooOld;
     if (format.format > current_format) return error.VersionTooNew;
     const m = strand.json.parseLeaky(Manifest, c.arena, bytes, .{}, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.Corrupt,
     };
     if (m.generation != c.expected.generation) return error.Corrupt;
+    if (m.id != c.expected.id) {
+        if (c.expected.mismatch) |out| out.what = .{ .id = .{ .recorded = m.id, .asked = c.expected.id } };
+        return error.SchemaMismatch;
+    }
     if (firstDifference(m.fields, c.expected.fields)) |place| {
         if (c.expected.mismatch) |out| {
             var recorded: ?Field = if (place < m.fields.len) m.fields[place] else null;

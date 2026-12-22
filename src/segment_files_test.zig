@@ -42,7 +42,7 @@ fn sectionsOf(s: *shakedown.Source, pool: []const u8) files.Sections {
 
 test "a file's header is its magic, format, kind and segment, little endian" {
     const h = files.header(.segment, 0x0102030405060708);
-    try expect.equalSlices(u8, "probeidx" ++ "\x01\x00" ++ "\x01" ++ "\x00\x00\x00\x00\x00" ++ "\x08\x07\x06\x05\x04\x03\x02\x01", &h);
+    try expect.equalSlices(u8, "probeidx" ++ "\x02\x00" ++ "\x01" ++ "\x00\x00\x00\x00\x00" ++ "\x08\x07\x06\x05\x04\x03\x02\x01", &h);
 }
 
 test "names: the segment in hex, its file .seg, deletions .del with their generation" {
@@ -51,7 +51,7 @@ test "names: the segment in hex, its file .seg, deletions .del with their genera
     try testing.expectEqualStrings("ffffffffffffffff.del.ffffffffffffffff", files.name(&buffer, std.math.maxInt(u64), .deletions, std.math.maxInt(u64)));
 }
 
-test "a deletions file of another segment or a newer format, or cut short, is refused" {
+test "a deletions file of another segment or another format, or cut short, is refused" {
     var buffer: [64]u8 = undefined;
     const file = frame(&buffer, 7, "body");
     try testing.expectEqualStrings("body", (try checked(7, file)).bytes);
@@ -60,7 +60,10 @@ test "a deletions file of another segment or a newer format, or cut short, is re
     try expect.failure(error.Corrupt, as_segment.checkSegment(.init(file)));
     try expect.failure(error.Corrupt, checked(7, file[0 .. file.len - 1]));
     try expect.failure(error.Corrupt, checked(7, file[0 .. files.header_bytes + files.footer_bytes - 1]));
-    // A newer format, its CRC-32C whole: refused for its version.
+    // An older or a newer format, its CRC-32C whole: refused for its version.
+    std.mem.writeInt(u16, file[8..10], files.format - 1, .little);
+    std.mem.writeInt(u32, file[file.len - 4 ..][0..4], files.crc32c(0, file[0 .. file.len - 4]), .little);
+    try expect.failure(error.VersionTooOld, checked(7, file));
     std.mem.writeInt(u16, file[8..10], files.format + 1, .little);
     std.mem.writeInt(u32, file[file.len - 4 ..][0..4], files.crc32c(0, file[0 .. file.len - 4]), .little);
     try expect.failure(error.VersionTooNew, checked(7, file));

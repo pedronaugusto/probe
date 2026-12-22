@@ -15,9 +15,10 @@
 //!     lengths   the text fields, a varint; per text field, rising by
 //!               place: its place, a varint, the sum of its lengths, u64,
 //!               and each document's length, u32, little endian
-//!     ids       the documents, a varint; each document's id, u64 little
-//!               endian; each document added after another with its id,
-//!               a count, a varint, then by document, rising, the
+//!     ids       the documents, a varint; what the ids are, a byte
+//!               (`ids.Kind`), always 0, integers; each document's id, u64
+//!               little endian; each document added after another with its
+//!               id, a count, a varint, then by document, rising, the
 //!               document and the one before it with its id, u32 each,
 //!               little endian; then an FST from each id, eight bytes big
 //!               endian so their order is the ids', to its last document
@@ -34,6 +35,7 @@ const std = @import("std");
 const aegis = @import("aegis");
 const Schema = @import("../Schema.zig");
 const Pipeline = @import("../analysis/Pipeline.zig");
+const IdKind = @import("../ids.zig").Kind;
 const fst = @import("../encoding/fst.zig");
 const varint = @import("../encoding/varint.zig");
 const sorting = @import("../sorting.zig");
@@ -350,6 +352,7 @@ pub fn appendColumns(gpa: Allocator, out: *std.ArrayList(u8), schema: []const Sc
 /// Appends the ids section of documents whose ids are `ids`, by doc.
 pub fn appendIds(gpa: Allocator, out: *std.ArrayList(u8), ids: []const u64) Allocator.Error!void {
     try varint.append(gpa, out, ids.len);
+    try out.append(gpa, @backingInt(IdKind.integer));
     for (ids) |id| try appendInt(gpa, out, u64, id);
     // Sorted by id, then by doc: each run is an id's documents.
     const pairs = try gpa.alloc([2]u64, ids.len);

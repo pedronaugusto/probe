@@ -40,7 +40,7 @@ pub const Options = struct {
     failed: ?*committed.Failed = null,
 };
 
-pub const OpenError = error{ NotFound, Busy, Corrupt, VersionTooNew, SchemaMismatch, ReadFailed, Canceled, OutOfMemory };
+pub const OpenError = error{ NotFound, Busy, Corrupt, VersionTooOld, VersionTooNew, SchemaMismatch, ReadFailed, Canceled, OutOfMemory };
 
 /// Where a segment's deletions in a snapshot come from.
 pub const Deletions = union(enum) {
@@ -112,7 +112,7 @@ pub fn deinit(r: *Reader) void {
 }
 
 /// A file a manifest named, or the manifest itself, was not there.
-const AttemptError = error{Vanished} || error{ NotFound, Corrupt, VersionTooNew, SchemaMismatch, ReadFailed, Canceled, OutOfMemory };
+const AttemptError = error{Vanished} || error{ NotFound, Corrupt, VersionTooOld, VersionTooNew, SchemaMismatch, ReadFailed, Canceled, OutOfMemory };
 
 fn openFrom(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, options: Options, previous: []const Segment) OpenError!Reader {
     var tries: u8 = 0;
@@ -134,7 +134,7 @@ fn openFrom(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, o
 fn attempt(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, options: Options, previous: []const Segment) AttemptError!Reader {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const asked: committed.Asked = .{ .fields = schema, .term_bytes = options.term_bytes, .mismatch = options.mismatch };
+    const asked: committed.Asked = .{ .id = .integer, .fields = schema, .term_bytes = options.term_bytes, .mismatch = options.mismatch };
     const generation = try committed.newestGeneration(io, dir) orelse return error.NotFound;
     const m = committed.manifest(arena.allocator(), io, dir, generation, asked) catch |err| {
         committed.Failed.manifest(options.failed, generation);

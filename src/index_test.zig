@@ -238,6 +238,40 @@ test "an index that does not open says why, and on which file" {
     try testing.expectEqualStrings(name, d.file().?);
 }
 
+test "a format 1 index is VersionTooOld" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const name = "manifest.0000000000000001";
+    try tmp.dir.writeFile(io, .{ .sub_path = name, .data =
+        \\{
+        \\  "format": 1,
+        \\  "generation": 1,
+        \\  "next_segment": 0,
+        \\  "term_bytes": 255,
+        \\  "fields": [
+        \\    {
+        \\      "name": "level",
+        \\      "kind": "keyword",
+        \\      "positions": false,
+        \\      "offsets": false,
+        \\      "analysis": "words",
+        \\      "stored": false,
+        \\      "signed": false
+        \\    }
+        \\  ],
+        \\  "segments": []
+        \\}
+        \\
+    });
+    const Others = probe.Index(Other);
+    var d: probe.OpenDiagnostics = .{};
+    try expect.failure(error.VersionTooOld, Others.openReader(testing.allocator, io, tmp.dir, .{ .diagnostics = &d }));
+    try testing.expectEqualStrings(name, d.file().?);
+    d = .{};
+    try expect.failure(error.VersionTooOld, Others.openWriter(testing.allocator, io, tmp.dir, .{ .diagnostics = &d }));
+    try testing.expectEqualStrings(name, d.file().?);
+}
+
 test "a document whose text passes the limit is refused before it is analyzed" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();

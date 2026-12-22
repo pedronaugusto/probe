@@ -8,7 +8,8 @@
 //! A file the manifest names that is not there is `error.NotFound`: a
 //! reader that read a manifest older than the writer's retention opens the
 //! newest one instead. Every other refusal is the file's own (`Corrupt`,
-//! `VersionTooNew`) or the read's (`ReadFailed`, `Canceled`).
+//! `VersionTooOld`, `VersionTooNew`) or the read's (`ReadFailed`,
+//! `Canceled`).
 //!
 //! This file is internal. `probe.zig` is the package.
 const std = @import("std");
@@ -24,7 +25,7 @@ const source = layer.source;
 
 const Opened = @This();
 
-pub const OpenError = error{ NotFound, Corrupt, VersionTooNew, ReadFailed, Canceled, OutOfMemory };
+pub const OpenError = error{ NotFound, Corrupt, VersionTooOld, VersionTooNew, ReadFailed, Canceled, OutOfMemory };
 
 const File = aegis.own.File;
 

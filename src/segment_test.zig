@@ -341,10 +341,11 @@ test "an id's earlier documents that lie are refused: one not before its later, 
     defer out.deinit(gpa);
     const e: segment_files.Expected = .{ .kind = .segment, .segment = 1 };
     var bodies = segment.read.inMemory(try e.checkSegment(.init(out.items)));
-    // The ids body: 4, four ids, 2, then the pairs (1, 0) and (3, 1).
+    // The ids body: 4, their kind, four ids, 2, then the pairs (1, 0) and
+    // (3, 1).
     const ids = try gpa.dupe(u8, bodies.ids);
     defer gpa.free(ids);
-    const pairs = 1 + 4 * 8 + 1;
+    const pairs = 1 + 1 + 4 * 8 + 1;
     try expect.equal(@as(u8, 2), ids[pairs - 1]);
     bodies.ids = ids;
     var seg = try segment.read.Segment.parse(gpa, io, bodies, &schema, 1 << 20);
@@ -375,6 +376,29 @@ test "an id's earlier documents that lie are refused: one not before its later, 
     try expect.failure(error.Corrupt, segment.read.Segment.parse(gpa, io, bodies, &schema, 1 << 20));
 }
 
+test "an ids section whose kind is none there is, or cut before it, is refused" {
+    const gpa = testing.allocator;
+    const schema = [_]Schema.Field{.{ .name = "k", .kind = .keyword }};
+    var builder: write.Builder = try .init(gpa, &schema, 255);
+    defer builder.deinit();
+    _ = try builder.add(.{ .id = 5, .values = &.{.{ .keyword = "a" }} });
+    var out = try builder.finish(1);
+    defer out.deinit(gpa);
+    const e: segment_files.Expected = .{ .kind = .segment, .segment = 1 };
+    var bodies = segment.read.inMemory(try e.checkSegment(.init(out.items)));
+    // The ids body: 1, their kind, the id.
+    const ids = try gpa.dupe(u8, bodies.ids);
+    defer gpa.free(ids);
+    try expect.equal(@as(u8, 0), ids[1]);
+    for ([_]u8{ 2, 0xff }) |kind| {
+        ids[1] = kind;
+        bodies.ids = ids;
+        try expect.failure(error.Corrupt, segment.read.Segment.parse(gpa, io, bodies, &schema, 1 << 20));
+    }
+    bodies.ids = ids[0..1];
+    try expect.failure(error.Corrupt, segment.read.Segment.parse(gpa, io, bodies, &schema, 1 << 20));
+}
+
 test "a segment whose ids are damaged on disk is refused when opened, by their checksum alone" {
     const gpa = testing.allocator;
     var files: Files = .init();
@@ -385,10 +409,11 @@ test "a segment whose ids are damaged on disk is refused when opened, by their c
     _ = try builder.add(.{ .id = 1, .values = &.{.{ .keyword = "a" }} });
     var out = try builder.finish(3);
     defer out.deinit(gpa);
-    // A byte of the one document's id: its section parses as well as before.
+    // A byte of the one document's id, past the count and the kind: its
+    // section parses as well as before.
     const e: segment_files.Expected = .{ .kind = .segment, .segment = 3 };
     const ids = (try e.checkSegment(.init(out.items)))[@backingInt(segment_files.Section.ids)];
-    out.items[@intFromPtr(ids.ptr) - @intFromPtr(out.items.ptr) + 1] ^= 0xff;
+    out.items[@intFromPtr(ids.ptr) - @intFromPtr(out.items.ptr) + 2] ^= 0xff;
     var name_buffer: [segment_files.max_name_bytes]u8 = undefined;
     try files.tmp.dir.writeFile(io, .{ .sub_path = segment_files.name(&name_buffer, 3, .segment, 0), .data = out.items });
     try expect.failure(error.Corrupt, Opened.open(gpa, io, files.tmp.dir, &schema, .{ .number = 3, .docs = 1 }, 1 << 20));

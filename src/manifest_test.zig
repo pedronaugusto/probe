@@ -5,6 +5,7 @@
 const std = @import("std");
 const shakedown = @import("shakedown");
 const Manifest = @import("Manifest.zig");
+const IdKind = @import("ids.zig").Kind;
 
 const testing = std.testing;
 const expect = @import("shakedown").expect;
@@ -17,7 +18,7 @@ const schema = [_]Manifest.Field{
 };
 
 fn expectedOf(m: Manifest) Manifest.Expected {
-    return .{ .generation = m.generation, .fields = m.fields, .term_bytes = m.term_bytes };
+    return .{ .generation = m.generation, .id = m.id, .fields = m.fields, .term_bytes = m.term_bytes };
 }
 
 /// A manifest that keeps every rule, its segments in `buffer`.
@@ -38,6 +39,7 @@ fn manifestOf(s: *shakedown.Source, buffer: []Manifest.Segment) Manifest {
         .generation = generation,
         .next_segment = number + gen.intRange(s, u64, 0, 3),
         .term_bytes = gen.intRange(s, u16, 1, 255),
+        .id = gen.enumValue(s, IdKind),
         .fields = schema[0..gen.intRange(s, usize, 0, schema.len)],
         .segments = buffer[0..count],
     };
@@ -55,6 +57,7 @@ fn expectSame(want: Manifest, got: Manifest) !void {
     try expect.equal(want.generation, got.generation);
     try expect.equal(want.next_segment, got.next_segment);
     try expect.equal(want.term_bytes, got.term_bytes);
+    try expect.equal(want.id, got.id);
     try expect.equal(want.fields.len, got.fields.len);
     for (want.fields, got.fields) |w, g| {
         try testing.expectEqualStrings(w.name, g.name);
@@ -77,7 +80,7 @@ test "a manifest that keeps every rule reads back as written" {
     try shakedown.check(testing.allocator, {}, roundTrip, .{ .seed = 0x6d616e69, .cases = 500 });
 }
 
-const Broken = enum { generation, term_bytes, fields, field, format, newer, order, number, empty, none_deleted, all_deleted, later_deletions };
+const Broken = enum { generation, term_bytes, id, fields, field, format, older, newer, order, number, empty, none_deleted, all_deleted, later_deletions };
 
 fn breaks(_: void, case: *shakedown.Case) anyerror!void {
     const s = case.source;
@@ -95,6 +98,10 @@ fn breaks(_: void, case: *shakedown.Case) anyerror!void {
         },
         .term_bytes => blk: {
             m.term_bytes = if (m.term_bytes == 255) 1 else m.term_bytes + 1;
+            break :blk error.SchemaMismatch;
+        },
+        .id => blk: {
+            m.id = if (m.id == .integer) .text else .integer;
             break :blk error.SchemaMismatch;
         },
         .fields => blk: {
@@ -120,6 +127,10 @@ fn breaks(_: void, case: *shakedown.Case) anyerror!void {
         .format => blk: {
             m.format = 0;
             break :blk error.Corrupt;
+        },
+        .older => blk: {
+            m.format = gen.intRange(s, u16, 1, Manifest.current_format - 1);
+            break :blk error.VersionTooOld;
         },
         .newer => blk: {
             m.format = gen.intRange(s, u16, Manifest.current_format + 1, std.math.maxInt(u16));
@@ -162,9 +173,11 @@ fn breaks(_: void, case: *shakedown.Case) anyerror!void {
     if (want == error.SchemaMismatch) try expectMismatch(mismatch, m, expected);
 }
 
-/// The diagnostic names the first field, by place, that `recorded` and
-/// `asked` hold otherwise or one of them alone, or else the term length.
+/// The mismatch names the ids' kind, or else the first field, by place, that
+/// `recorded` and `asked` hold otherwise or one of them alone, or else the
+/// term length.
 fn expectMismatch(got: Manifest.Mismatch, recorded: Manifest, asked: Manifest.Expected) !void {
+    if (recorded.id != asked.id) return expect.equal(Manifest.Mismatch.What{ .id = .{ .recorded = recorded.id, .asked = asked.id } }, got.what);
     const fields = @min(recorded.fields.len, asked.fields.len);
     for (0..fields + 1) |place| {
         const r: ?Manifest.Field = if (place < recorded.fields.len) recorded.fields[place] else null;
@@ -197,15 +210,16 @@ test "each rule a manifest breaks is refused with its error" {
 
 test "a manifest is written to be read by a person" {
     const segments = [_]Manifest.Segment{ .{ .number = 3, .docs = 1000, .deletions = .{ .generation = 6, .count = 10 } }, .{ .number = 5, .docs = 20 } };
-    const m: Manifest = .{ .generation = 7, .next_segment = 6, .term_bytes = 255, .fields = schema[1..2], .segments = &segments };
+    const m: Manifest = .{ .generation = 7, .next_segment = 6, .term_bytes = 255, .id = .integer, .fields = schema[1..2], .segments = &segments };
     const bytes = try written(testing.allocator, m);
     defer testing.allocator.free(bytes);
     try testing.expectEqualStrings(
         \\{
-        \\  "format": 1,
+        \\  "format": 2,
         \\  "generation": 7,
         \\  "next_segment": 6,
         \\  "term_bytes": 255,
+        \\  "id": "integer",
         \\  "fields": [
         \\    {
         \\      "name": "level",
@@ -255,7 +269,7 @@ test "names and generations map one to one" {
 }
 
 fn keepsRules(m: Manifest) !void {
-    try testing.expect(m.format >= 1 and m.format <= Manifest.current_format);
+    try testing.expect(m.format == Manifest.current_format);
     var before: ?u64 = null;
     for (m.segments) |segment| {
         if (before) |b| try testing.expect(segment.number > b);
@@ -269,7 +283,7 @@ fn readAny(bytes: []const u8, expected: Manifest.Expected) !void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const m = Manifest.parse(arena.allocator(), .init(bytes), expected) catch |err| switch (err) {
-        error.Corrupt, error.VersionTooNew, error.SchemaMismatch => return,
+        error.Corrupt, error.VersionTooOld, error.VersionTooNew, error.SchemaMismatch => return,
         error.OutOfMemory => return err,
     };
     try keepsRules(m);
@@ -277,7 +291,7 @@ fn readAny(bytes: []const u8, expected: Manifest.Expected) !void {
 
 fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
     var bytes: [256]u8 = undefined;
-    try readAny(gen.bytesInto(case.source, &bytes), .{ .generation = 0, .fields = &.{}, .term_bytes = 255 });
+    try readAny(gen.bytesInto(case.source, &bytes), .{ .generation = 0, .id = .integer, .fields = &.{}, .term_bytes = 255 });
 }
 
 test "fuzz: any bytes are refused as a manifest, or read as one that keeps every rule" {

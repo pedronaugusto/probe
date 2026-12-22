@@ -22,9 +22,9 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Node = query.Tree.Node;
 
-/// Why an index did not open, and on which file: the first field or limit
-/// that differs for `SchemaMismatch`, the file a check refused for the
-/// others where it is known.
+/// Why an index did not open, and on which file: the ids' kind, the first
+/// field or the limit that differs for `SchemaMismatch`, the file a check
+/// refused for the others where it is known.
 pub const OpenDiagnostics = struct {
     mismatch: Manifest.Mismatch = .{},
     failed: committed.Failed = .{},
@@ -50,7 +50,9 @@ pub const Total = struct {
     relation: enum { exact, at_least },
 };
 
-pub const OpenError = error{ NotFound, Locked, Busy, Corrupt, VersionTooNew, SchemaMismatch, Canceled, ReadFailed, WriteFailed, OutOfMemory };
+/// `VersionTooOld` is an index written before format 2, to be built again;
+/// `VersionTooNew` one written by a newer probe.
+pub const OpenError = error{ NotFound, Locked, Busy, Corrupt, VersionTooOld, VersionTooNew, SchemaMismatch, Canceled, ReadFailed, WriteFailed, OutOfMemory };
 pub const AddError = error{ FieldTooLong, Corrupt, Canceled, ReadFailed, OutOfMemory };
 pub const FlushError = error{ Corrupt, Canceled, ReadFailed, OutOfMemory };
 pub const CommitError = InnerWriter.CommitError;

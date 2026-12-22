@@ -26,7 +26,7 @@
 //! it whole and to `verify`; a deletions file through `check`. Each refuses
 //! a file whose bytes break any of this: a file of another kind or another
 //! segment under this name, sections that do not lie end to end from the
-//! header to the table, or a newer format.
+//! header to the table, or a format other than this build's.
 //!
 //! This file is internal. `probe.zig` is the package.
 const std = @import("std");
@@ -77,8 +77,8 @@ pub const section_count = std.enums.values(Section).len;
 /// A segment's sections' bytes, by section.
 pub const Sections = [section_count][]const u8;
 
-/// The format this build writes and the newest it reads.
-pub const format: u16 = 1;
+/// The format this build writes, and the only one it reads.
+pub const format: u16 = 2;
 
 const magic = "probeidx";
 
@@ -237,6 +237,8 @@ pub const CheckError = error{
     /// not this file's, sections that do not lie end to end, or a CRC-32C
     /// that does not match.
     Corrupt,
+    /// A format before this build's: the index is to be built again.
+    VersionTooOld,
     /// A format newer than this build reads.
     VersionTooNew,
 };
@@ -291,7 +293,7 @@ pub const Expected = struct {
     segment: u64,
 
     /// A deletions file `file` read back: its body, once its header says it
-    /// is this file in a format this build reads and its CRC-32C matches.
+    /// is this file in the format this build reads and its CRC-32C matches.
     pub fn check(e: Expected, file: aegis.input.Untrusted([]const u8)) CheckError!Body {
         return file.parse(e, readWhole);
     }
@@ -328,6 +330,7 @@ pub const Expected = struct {
         if (!std.mem.eql(u8, h[0..8], magic)) return error.Corrupt;
         const version = std.mem.readInt(u16, h[8..10], .little);
         if (version == 0) return error.Corrupt;
+        if (version < format) return error.VersionTooOld;
         if (version > format) return error.VersionTooNew;
         if (h[10] != @backingInt(e.kind)) return error.Corrupt;
         for (h[11..16]) |b| if (b != 0) return error.Corrupt;
@@ -335,7 +338,7 @@ pub const Expected = struct {
     }
 
     /// The table of the segment file `file`, read on `io`, once its header
-    /// says it is this segment in a format this build reads and the table
+    /// says it is this segment in the format this build reads and the table
     /// is whole. Its sections' checksums are not read here.
     pub fn openSegment(e: Expected, io: Io, file: Io.File) OpenError!Table {
         aegis.assert.invariant(e.kind == .segment, "a segment's table is a segment file's");
