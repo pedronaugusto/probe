@@ -23,6 +23,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Breaking: segments and manifests are format 2, which records what the documents' ids are; an index of 0.1 is refused as `VersionTooOld` and is built again.
 - Breaking: `probe.Id(Doc)` reads the type of `Doc`'s id field, so that field is declared `aegis.id.Id(Doc, u64)`, `u64` or `[]const u8`, not `probe.Id(Doc)`.
 
+### Fixed
+
+- `refresh` and `commit` that run out of memory keep every document added and deleted since the last segment closed, for the next call to close.
+
 ## [0.1.1] - 2026-12-20
 
 ### Changed

@@ -87,7 +87,7 @@ pub const Writer = struct {
     }
 
     /// Compresses the block gathered so far, if it holds a document.
-    fn close(w: *Writer) Allocator.Error!void {
+    pub fn close(w: *Writer) Allocator.Error!void {
         if (w.docs == w.first) return;
         aegis.assert.invariant(w.raw.items.len <= std.math.maxInt(u32), "a block decodes to less than 4 GiB");
         const start = w.taken_bytes + w.data.items.len;
@@ -123,6 +123,12 @@ pub const Writer = struct {
     pub fn finish(w: *Writer, out: *std.ArrayList(u8)) Allocator.Error!void {
         try w.close();
         try out.appendSlice(w.gpa, w.data.items);
+        try w.appendTable(out);
+    }
+
+    /// Appends to `out` what comes after the blocks, every one closed: the
+    /// table, its count and its check.
+    pub fn appendTable(w: *const Writer, out: *std.ArrayList(u8)) Allocator.Error!void {
         const start = out.items.len;
         try out.appendSlice(w.gpa, w.table.items);
         var tail: [8]u8 = undefined;

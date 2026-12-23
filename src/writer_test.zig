@@ -2,8 +2,9 @@
 //! deletes, updates, refreshes, commits and reopens leaves the segments
 //! holding exactly the model's live documents, a reopen exactly the last
 //! commit's, and the directory no manifest past the retention nor a file
-//! none of the kept manifests names; with ids of either kind. A second
-//! writer is refused while the first holds the lock.
+//! none of the kept manifests names; with ids of either kind. A commit that
+//! runs out of memory keeps what was added for the next. A second writer is
+//! refused while the first holds the lock.
 const std = @import("std");
 const shakedown = @import("shakedown");
 const Writer = @import("Writer.zig");
@@ -234,6 +235,49 @@ test "the bytes of text ids, added and deleted, count toward the buffer" {
     try w.add(io, .{ .id = .{ .text = &path }, .values = &values });
     try expect.equal(@as(usize, 1), w.live.items.len);
     try expect.equal(@as(u32, 1), w.live.items[0].deleted_count);
+}
+
+/// Adds, or with `update` updates, the document `d` of an index whose ids
+/// are `id_kind`.
+fn put(w: *Writer, id_kind: IdKind, d: Doc, update: bool) !void {
+    var id_buffer: [reference.id_bytes]u8 = undefined;
+    var serial_text: [10]u8 = undefined;
+    const values = [_]segment.write.Value{ .{ .text = "alpha beta" }, .{ .keyword = try std.mem.print(&serial_text, "{d}", .{d.serial}) } };
+    const doc: segment.write.Document = .{ .id = reference.idOf(&id_buffer, id_kind, d.id), .values = &values };
+    if (update) try w.update(io, doc) else try w.add(io, doc);
+}
+
+/// Every growth is an allocation of its own, so `fail_index` reaches each.
+const every_growth: testing.FailingAllocator.Config = .{ .resize_fail_index = 0 };
+
+test "a commit that runs out of memory keeps what was added and deleted for the next one" {
+    for (std.enums.values(IdKind)) |id_kind| {
+        var n: usize = 0;
+        while (true) : (n += 1) {
+            var tmp = testing.tmpDir(.{ .iterate = true });
+            defer tmp.cleanup();
+            var failing: testing.FailingAllocator = .init(testing.allocator, every_growth);
+            var w: Writer = try .open(failing.allocator(), io, tmp.dir, &schema, .{ .id = id_kind, .durability = .none });
+            defer w.deinit(io);
+            try put(&w, id_kind, .{ .id = 1, .serial = 0 }, false);
+            _ = try w.commit(io);
+            try put(&w, id_kind, .{ .id = 1, .serial = 1 }, true);
+            try put(&w, id_kind, .{ .id = 2, .serial = 2 }, false);
+            try put(&w, id_kind, .{ .id = 2, .serial = 3 }, true);
+            failing.fail_index = failing.alloc_index + n;
+            if (w.commit(io)) |_| {} else |err| try expect.equal(error.OutOfMemory, err);
+            failing.fail_index = std.math.maxInt(usize);
+            _ = try w.commit(io);
+            const want = [_]Doc{ .{ .id = 1, .serial = 1 }, .{ .id = 2, .serial = 3 } };
+            try expectHolds(&w, &want);
+            var r = try Reader.open(testing.allocator, io, tmp.dir, &schema, .{ .id = id_kind });
+            defer r.deinit();
+            try snapshots.expectHolds(&r, &want);
+            if (!failing.has_induced_failure) break;
+        }
+        // Each allocation of the commit was refused once.
+        try testing.expect(n > 10);
+    }
 }
 
 test "a second writer of a directory is refused while the first holds its lock" {

@@ -291,6 +291,7 @@ pub const Builder = struct {
     }
 
     /// The segment's file, as segment `segment`: its bytes, the caller's.
+    /// The builder holds what it held, whether this fails or not.
     pub fn finish(b: *Builder, segment: u64) Allocator.Error!std.ArrayList(u8) {
         var out: std.Io.Writer.Allocating = .init(b.gpa);
         errdefer out.deinit();
@@ -299,7 +300,8 @@ pub const Builder = struct {
         return out.toArrayList();
     }
 
-    /// The segment's file, as segment `segment`, streamed into `out`.
+    /// The segment's file, as segment `segment`, streamed into `out`. The
+    /// builder holds what it held, whether this fails or not.
     pub fn write(b: *Builder, out: *std.Io.Writer, segment: u64) WriteError!void {
         const gpa = b.gpa;
         var stream = try files.Stream.begin(out, segment);
@@ -316,10 +318,11 @@ pub const Builder = struct {
         }
         stream.end(.postings);
 
+        // The store's blocks stay its own, to be written again.
+        try b.store.close();
         try stream.write(b.store.ready());
-        b.store.take();
         entry.clearRetainingCapacity();
-        try b.store.finish(&entry);
+        try b.store.appendTable(&entry);
         try stream.write(entry.items);
         stream.end(.store);
 

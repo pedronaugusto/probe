@@ -300,13 +300,10 @@ pub fn update(w: *Writer, io: Io, doc: write.Document) AddError!void {
 }
 
 /// Closes the segment being built, in memory, with its documents deleted
-/// since they were added.
+/// since they were added. One that fails leaves them in the segment being
+/// built, for the next to close.
 pub fn refresh(w: *Writer, io: Io) AddError!void {
-    var b = w.building orelse return;
-    w.building = null;
-    defer b.deinit();
-    defer w.buffered.clearRetainingCapacity();
-    w.building_bytes = 0;
+    const b = if (w.building) |*b| b else return;
     if (b.docs == 0) return;
     const number = w.next_segment;
     var held: Held.Handle = held: {
@@ -331,7 +328,12 @@ pub fn refresh(w: *Writer, io: Io) AddError!void {
         while (docs.next()) |doc| if (doc < d.upto) try live.delete(w.gpa, doc);
     }
     try w.live.append(w.gpa, live);
+    // The writer holds the closed segment: what it was built from goes.
     w.next_segment += 1;
+    w.buffered.clearRetainingCapacity();
+    b.deinit();
+    w.building = null;
+    w.building_bytes = 0;
 }
 
 /// Makes what was added and deleted durable: the new segments' files and
