@@ -47,6 +47,7 @@ const segment = @import("../segment.zig");
 const fst = @import("../encoding.zig").fst;
 const spectra = @import("spectra");
 const pattern = @import("pattern.zig");
+const words = @import("../analysis/words.zig");
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -473,7 +474,9 @@ const Stats = struct {
 const Plan = union(enum) {
     term: struct { term: Tree.Term, weight: bm25.Weight },
     phrase: struct { phrase: Tree.Phrase, weight: bm25.Weight },
-    prefix: Tree.Term,
+    /// The terms that start with `term`, or `term` alone when it is a longer
+    /// prefix `cut` to the longest term.
+    prefix: struct { term: Tree.Term, cut: bool },
     regex: struct { field: u32, compiled: *Compiled },
     range: Tree.Range,
     all,
@@ -484,17 +487,35 @@ const Plan = union(enum) {
     boost: struct { plan: *const Plan, by: f32 },
 };
 
+/// `bytes` as the index holds them in the field at `place`: cut to its
+/// longest term, as the field's terms were when they were indexed.
+fn heldAs(snapshot: *const Reader, place: u32, bytes: []const u8) []const u8 {
+    const most = snapshot.options.term_bytes;
+    return if (snapshot.schema[place].kind == .text) words.cut(bytes, most) else bytes[0..@min(bytes.len, most)];
+}
+
 fn planOf(arena: Allocator, io: Io, snapshot: *const Reader, stats: *const Stats, node: *const Node) Error!Plan {
     const schema = snapshot.schema;
     return switch (node.*) {
-        .term => |t| .{ .term = .{ .term = t, .weight = stats.weight(schema, t.field, try stats.idf(io, snapshot, t.field, t.bytes)) } },
+        .term => |t| {
+            const held: Tree.Term = .{ .field = t.field, .bytes = heldAs(snapshot, t.field, t.bytes) };
+            return .{ .term = .{ .term = held, .weight = stats.weight(schema, t.field, try stats.idf(io, snapshot, t.field, held.bytes)) } };
+        },
         .phrase => |p| {
+            const terms = try arena.alloc([]const u8, p.terms.len);
             // The sum of its terms' idfs, in the phrase's order.
             var sum: f32 = 0;
-            for (p.terms) |t| sum += try stats.idf(io, snapshot, p.field, t);
-            return .{ .phrase = .{ .phrase = p, .weight = stats.weight(schema, p.field, sum) } };
+            for (terms, p.terms) |*h, t| {
+                h.* = heldAs(snapshot, p.field, t);
+                sum += try stats.idf(io, snapshot, p.field, h.*);
+            }
+            const held: Tree.Phrase = .{ .field = p.field, .terms = terms, .positions = p.positions, .slop = p.slop };
+            return .{ .phrase = .{ .phrase = held, .weight = stats.weight(schema, p.field, sum) } };
         },
-        .prefix => |t| .{ .prefix = t },
+        .prefix => |t| {
+            const held = heldAs(snapshot, t.field, t.bytes);
+            return .{ .prefix = .{ .term = .{ .field = t.field, .bytes = held }, .cut = held.len < t.bytes.len } };
+        },
         .regex => |x| .{ .regex = .{ .field = x.field, .compiled = try Compiled.of(arena, x) } },
         .range => |r| .{ .range = r },
         .all => .all,
@@ -911,7 +932,7 @@ fn compileNode(r: *Run, seg: *const segment.read.Segment, plan: *const Plan) Err
             };
             return .{ .kind = .{ .phrase = ph } };
         },
-        .prefix => |t| try prefixOf(r, seg, t),
+        .prefix => |p| try prefixOf(r, seg, p.term, p.cut),
         .regex => |x| try regexOf(r, seg, x.field, x.compiled),
         .range => |range| {
             const it = try arena.create(Range);
@@ -985,8 +1006,9 @@ fn termOf(r: *Run, t: *Term, seg: *const segment.read.Segment, place: u32, bytes
 }
 
 /// The documents of every term of the field at `t.field` in `seg` that
-/// starts with `t.bytes`: at most `Limits.expansions` terms.
-fn prefixOf(r: *Run, seg: *const segment.read.Segment, t: Tree.Term) Error!Iter {
+/// starts with `t.bytes`, or is them when they are a `cut` prefix's: at most
+/// `Limits.expansions` terms.
+fn prefixOf(r: *Run, seg: *const segment.read.Segment, t: Tree.Term, cut: bool) Error!Iter {
     const arena = r.segment_arena.allocator();
     const field = try seg.dictionary.field(t.field) orelse return .{ .kind = .none };
     const key = try arena.alloc(u8, r.term_bytes);
@@ -995,6 +1017,8 @@ fn prefixOf(r: *Run, seg: *const segment.read.Segment, t: Tree.Term) Error!Iter 
     var addresses: std.ArrayList(segment.terms.Address) = .empty;
     var walk = try field.keys.walk(t.bytes, key, frames);
     while (walk.next() catch return error.Corrupt) |entry| {
+        // A term comes before those it starts.
+        if (cut and entry.key.len > t.bytes.len) break;
         if (addresses.items.len == r.limits.expansions) return error.TooManyTerms;
         try addresses.append(arena, try field.address(entry.value));
     }

@@ -31,16 +31,16 @@ pub fn options(fold: bool) spectra.Regex.Options {
 
 /// `pattern` as a regex term query reads it, on `arena`: folded for a text
 /// field (`fold`), as it is for a keyword field. `error.Invalid` where it
-/// does not compile, or holds a lookaround spectra could not run on a term
-/// of `longest` bytes.
-pub fn prepare(arena: Allocator, pattern: []const u8, fold: bool, longest: usize) error{ Invalid, OutOfMemory }![]const u8 {
+/// does not compile, or holds a lookaround spectra could not run on the
+/// longest term any index holds.
+pub fn prepare(arena: Allocator, pattern: []const u8, fold: bool) error{ Invalid, OutOfMemory }![]const u8 {
     const source = if (fold) try folded(arena, pattern) else try arena.dupe(u8, pattern);
     var re = spectra.Regex.compile(arena, source, options(fold)) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.Invalid, error.Unsupported, error.TooLarge => error.Invalid,
     };
     defer re.deinit();
-    if (re.longestHaystack(.find)) |most| if (most < longest) return error.Invalid;
+    if (re.longestHaystack(.find)) |most| if (most < words.longest_term) return error.Invalid;
     return source;
 }
 
@@ -175,7 +175,7 @@ test "a folded pattern compiles; one that does not read is refused" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    for ([_][]const u8{ "straße", "x\u{A0}y", "a\u{AD}+", "ＡＢ+", "ΣΟΦΙΑ.*" }) |p| _ = try prepare(a, p, true, 64);
-    try expect.failure(error.Invalid, prepare(a, "a(b", true, 64));
-    try expect.failure(error.Invalid, prepare(a, "[z-a]", false, 64));
+    for ([_][]const u8{ "straße", "x\u{A0}y", "a\u{AD}+", "ＡＢ+", "ΣΟΦΙΑ.*" }) |p| _ = try prepare(a, p, true);
+    try expect.failure(error.Invalid, prepare(a, "a(b", true));
+    try expect.failure(error.Invalid, prepare(a, "[z-a]", false));
 }

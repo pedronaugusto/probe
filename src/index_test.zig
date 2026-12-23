@@ -3,8 +3,8 @@
 //! and paged, totals counted to a threshold, stored fields read back typed,
 //! a hit of another snapshot refused, a document that ran out of memory left
 //! out whole, an index that will not open saying why and where, documents
-//! named by a text, stored fields as long as the limits allow, and an aegis
-//! instant as a numeric field.
+//! named by a text, terms and stored fields as long as the limits allow, and
+//! an aegis instant as a numeric field.
 const std = @import("std");
 const aegis = @import("aegis");
 const probe = @import("probe.zig");
@@ -462,6 +462,59 @@ test "a stored document as long as the limits allow is read back" {
     // byte short of closed.
     const first = segment.store.block_bytes - 1 - 3;
     try expectStored(.{}, &.{ .{ .seq = 1, .body = body[0..first] }, .{ .seq = 2, .body = body[0 .. 16 * mib], .n = std.math.maxInt(u64) } });
+}
+
+const Named = struct {
+    seq: u64,
+    path: []const u8,
+    body: []const u8,
+    pub const probe = .{ .id = .seq, .fields = .{ .path = .{ .keyword = .{} }, .body = .{ .text = .{ .positions = true } } } };
+};
+
+test "a query finds a long term in an index of any term length" {
+    const Names = probe.Index(Named);
+    const k = &@as([290]u8, @splat('k'));
+    const a = &@as([31]u8, @splat('a'));
+    // The third body's word ends inside a letter at 32 bytes, so that index
+    // holds it as its first 31.
+    const docs = [_]Named{
+        .{ .seq = 1, .path = k ++ "xxxxxxxxxx", .body = "one " ++ k },
+        .{ .seq = 2, .path = k ++ "yyyyyyyyyy", .body = "two " ++ a ++ "b" },
+        .{ .seq = 3, .path = "short", .body = "three " ++ a ++ "éb" },
+    };
+    const Case = struct { text: []const u8, whole: u64, cut: u64 };
+    const cases = [_]Case{
+        .{ .text = "path:" ++ k ++ "xxxxxxxxxx", .whole = 1, .cut = 2 },
+        .{ .text = "path:" ++ k ++ "z", .whole = 0, .cut = 2 },
+        .{ .text = "path:" ++ k ++ "*", .whole = 2, .cut = 2 },
+        .{ .text = "path:kk*", .whole = 2, .cut = 2 },
+        .{ .text = "body:" ++ k, .whole = 1, .cut = 1 },
+        .{ .text = "body:\"one " ++ k ++ "\"", .whole = 1, .cut = 1 },
+        .{ .text = "body:" ++ a ++ "éb", .whole = 1, .cut = 1 },
+        .{ .text = "body:" ++ a ++ "é*", .whole = 1, .cut = 1 },
+        .{ .text = "body:" ++ a ++ "*", .whole = 2, .cut = 2 },
+    };
+    for ([_]u16{ 1024, 32 }) |term_bytes| {
+        var tmp = testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        const w = try Names.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none, .limits = .{ .term_bytes = term_bytes } });
+        defer w.deinit(io);
+        for (docs) |d| try w.add(io, d);
+        try w.refresh(io);
+        const r = try w.reader();
+        defer r.deinit();
+        for (cases) |c| {
+            var q = try Names.Query.parse(testing.allocator, c.text, .{});
+            defer q.deinit();
+            try expect.equal(if (term_bytes == 32) c.cut else c.whole, try r.count(io, &q));
+        }
+        // Built in code, as read.
+        var b: Names.Query.Builder = .init(testing.allocator);
+        defer b.deinit();
+        var q = try b.build(try b.term(.path, docs[0].path));
+        defer q.deinit();
+        try expect.equal(@as(u64, if (term_bytes == 32) 2 else 1), try r.count(io, &q));
+    }
 }
 
 const Note = struct {

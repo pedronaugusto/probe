@@ -40,6 +40,25 @@ pub const Words = struct {
     }
 };
 
+/// The longest term any index holds, in bytes: the most `Limits.term_bytes`
+/// allows.
+pub const longest_term = std.math.maxInt(u16);
+
+/// A buffer that takes the fold of any word of a text of `len` bytes, as far
+/// as an index could hold it: a fold writes at most 18 code points of 4
+/// bytes for each it reads.
+pub fn foldBytes(len: usize) usize {
+    return @min(len *| (18 * 4), longest_term);
+}
+
+/// A folded term cut to `most` bytes, as `fold` cuts it in a buffer so long.
+pub fn cut(term: []const u8, most: usize) []const u8 {
+    if (term.len <= most) return term;
+    var end = most;
+    while (end > 0 and term[end] & 0xC0 == 0x80) end -= 1;
+    return term[0..end];
+}
+
 /// `text`'s NFKC_Casefold written into `out`, as far as whole code points
 /// fit: a longer term is cut, never split inside a code point. The result
 /// may be empty: NFKC_Casefold maps some code points to nothing.

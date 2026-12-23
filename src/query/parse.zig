@@ -13,7 +13,8 @@
 //!   `max-bytes`) the phrase of them on a field that keeps positions, all
 //!   of them on one that does not. An identifier's whole word is left out
 //!   beside its parts, which find it. A keyword field takes the word's bytes
-//!   as they are.
+//!   as they are. The tree holds each term whole, and a search cuts it as
+//!   the index it reads cut its own.
 //! - `"..."` is a phrase, `"..."~2` one with slop 2; on a keyword field the
 //!   quoted bytes are one term.
 //! - `word*` is a prefix: on a text field one word, case-folded; on a
@@ -113,7 +114,7 @@ fn read(c: Context, text: []const u8) Error!Tree {
         .limits = c.options.limits,
         .diagnostics = c.options.diagnostics,
         .text = text,
-        .term = try arena.alloc(u8, c.options.limits.term_bytes),
+        .term = try arena.alloc(u8, words.foldBytes(text.len)),
         .defaults = undefined,
     };
     p.defaults = try p.defaultsOf(c.options.fields);
@@ -404,8 +405,8 @@ const Parser = struct {
                 return try p.node(.{ .range = .{ .field = place, .min = v, .max = v } });
             },
             .keyword => {
-                const bytes = w.bytes[0..@min(w.bytes.len, p.term.len)];
-                return try p.node(if (w.prefix) .{ .prefix = .{ .field = place, .bytes = bytes } } else .{ .term = .{ .field = place, .bytes = bytes } });
+                const t: Tree.Term = .{ .field = place, .bytes = w.bytes };
+                return try p.node(if (w.prefix) .{ .prefix = t } else .{ .term = t });
             },
             .text => {
                 if (w.prefix) {
@@ -488,7 +489,7 @@ const Parser = struct {
         const f = p.schema[place];
         return switch (f.kind) {
             .numeric => p.fail(at, .wrong_kind, error.Invalid),
-            .keyword => try p.node(.{ .term = .{ .field = place, .bytes = text[0..@min(text.len, p.term.len)] } }),
+            .keyword => try p.node(.{ .term = .{ .field = place, .bytes = text } }),
             .text => if (!f.positions) p.fail(at, .wrong_kind, error.Invalid) else p.analyzed(place, text, slop, true),
         };
     }
@@ -528,7 +529,7 @@ const Parser = struct {
         const kind = p.schema[place].kind;
         if (kind == .numeric) return p.fail(at, .wrong_kind, error.Invalid);
         const fold = kind == .text;
-        const source = pattern.prepare(p.arena, text, fold, p.term.len) catch |err| switch (err) {
+        const source = pattern.prepare(p.arena, text, fold) catch |err| switch (err) {
             error.Invalid => return p.fail(at, .invalid_pattern, error.Invalid),
             error.OutOfMemory => return error.OutOfMemory,
         };
@@ -581,22 +582,23 @@ const Parser = struct {
 /// keyword's bytes, a numeric field's one value; null when it analyzes to
 /// nothing. The query builders build words with it.
 pub fn wordClause(arena: Allocator, schema: []const Schema.Field, limits: Limits, place: u32, text: []const u8, prefix: bool) Error!?Node {
-    var p = try builder(arena, schema, limits);
+    var p = try builder(arena, schema, limits, text);
     return p.valueIn(place, .{ .bytes = text, .prefix = prefix, .escaped = false }, 0);
 }
 
 /// What `parse` builds for `/pattern/` in the field at `place`.
 pub fn patternClause(arena: Allocator, schema: []const Schema.Field, limits: Limits, place: u32, text: []const u8) Error!?Node {
-    var p = try builder(arena, schema, limits);
+    var p = try builder(arena, schema, limits, text);
     return p.patternOf(place, text, 0);
 }
 
 /// What `parse` builds for a quoted phrase in the field at `place`.
 pub fn phraseClause(arena: Allocator, schema: []const Schema.Field, limits: Limits, place: u32, text: []const u8, slop: u32) Error!?Node {
-    var p = try builder(arena, schema, limits);
+    var p = try builder(arena, schema, limits, text);
     return p.phraseOf(place, text, slop, 0);
 }
 
-fn builder(arena: Allocator, schema: []const Schema.Field, limits: Limits) Allocator.Error!Parser {
-    return .{ .arena = arena, .schema = schema, .limits = limits, .diagnostics = null, .text = "", .term = try arena.alloc(u8, limits.term_bytes), .defaults = &.{} };
+/// A parser that builds clauses of `text`.
+fn builder(arena: Allocator, schema: []const Schema.Field, limits: Limits, text: []const u8) Allocator.Error!Parser {
+    return .{ .arena = arena, .schema = schema, .limits = limits, .diagnostics = null, .text = "", .term = try arena.alloc(u8, words.foldBytes(text.len)), .defaults = &.{} };
 }

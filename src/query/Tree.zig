@@ -1,6 +1,7 @@
 //! A query as a tree of nodes, as the parser builds it and as a program
 //! builds it in code. A node names its field by its place in the schema,
-//! and its terms by the bytes the index holds (analyzed already).
+//! and its terms by their bytes, analyzed already and whole: a search cuts
+//! each to the longest term its index holds, as the index cut its own.
 //!
 //! What a node matches, and how it scores (Lucene's):
 //!

@@ -35,6 +35,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A cancel that comes after a commit or a merge is made, while its new segment is reopened or old files are removed, is returned at the task's next cancelation point.
 - A stored document as long as `Limits.document_bytes` allows, at any value of it, is committed and read back. A document of 2 GiB of text is `FieldTooLong` whatever the limit.
 - Each term of a phrase is one of a query's `Limits.clauses`, read or built in code: a longer phrase is `TooManyClauses`.
+- A query's terms and prefixes are cut to the `term_bytes` of the index they are searched in, whatever `ParseOptions.limits` says, so a long keyword is found in an index of any `term_bytes`.
 - `add`, `delete` and `update` are done whole or not at all: one that runs out of memory holds nothing of its document and deletes nothing. A document that fills the buffer is held whether its segment can be closed at once or not; the next call closes it.
 
 ## [0.1.1] - 2026-12-20

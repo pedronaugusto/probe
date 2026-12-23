@@ -12,7 +12,9 @@ document_bytes: u32 = 16 * 1024 * 1024,
 /// The longest text id (`error.FieldTooLong` past it). A path is at most
 /// 4096 bytes on Linux.
 id_bytes: u32 = 4096,
-/// The longest term, in bytes: a longer word is indexed cut to it.
+/// The longest term an index holds, in bytes: a longer word is indexed cut
+/// to it, and searched for cut to it, whatever limits the query was read
+/// under.
 term_bytes: u16 = 255,
 /// The most terms a prefix expands to (`error.TooManyTerms` past it).
 expansions: u32 = 1024,
