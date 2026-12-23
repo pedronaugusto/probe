@@ -28,8 +28,9 @@
 //! place in the snapshot: segment, then document. Deleted documents are
 //! matched by the iterators and dropped as they are collected.
 //!
-//! A search checks `io.checkCancel()` every 64 postings blocks it enters
-//! and every 8192 documents it collects; its reads are canceled where
+//! A search checks `io.checkCancel()` every 64 postings blocks it enters,
+//! every 8192 documents it collects and every 4096 steps it takes through a
+//! segment's terms for a prefix or a regex; its reads are canceled where
 //! they wait.
 //!
 //! This file is internal. `probe.zig` is the package.
@@ -389,10 +390,11 @@ const Run = struct {
     plan: Plan,
     /// The iterators of one segment, released when it is walked.
     segment_arena: std.heap.ArenaAllocator,
-    /// Postings blocks entered and documents collected since the last
-    /// cancel check.
+    /// Postings blocks entered, documents collected and steps taken through
+    /// terms since the last cancel check of each.
     blocks: u32 = 0,
     documents: u32 = 0,
+    steps: u32 = 0,
 
     fn init(arena: Allocator, io: Io, snapshot: *const Reader, root: *const Node, limits: Limits) Error!Run {
         const stats: Stats = try .of(arena, snapshot);
@@ -416,6 +418,14 @@ const Run = struct {
         r.documents += 1;
         if (r.documents < 64 * block_len) return;
         r.documents = 0;
+        try r.io.checkCancel();
+    }
+
+    /// One more step of a walk of a segment's terms.
+    fn walked(r: *Run) Io.Cancelable!void {
+        r.steps += 1;
+        if (r.steps < 4096) return;
+        r.steps = 0;
         try r.io.checkCancel();
     }
 
@@ -1017,6 +1027,7 @@ fn prefixOf(r: *Run, seg: *const segment.read.Segment, t: Tree.Term, cut: bool) 
     var addresses: std.ArrayList(segment.terms.Address) = .empty;
     var walk = try field.keys.walk(t.bytes, key, frames);
     while (walk.next() catch return error.Corrupt) |entry| {
+        try r.walked();
         // A term comes before those it starts.
         if (cut and entry.key.len > t.bytes.len) break;
         if (addresses.items.len == r.limits.expansions) return error.TooManyTerms;
@@ -1075,11 +1086,11 @@ fn regexOf(r: *Run, seg: *const segment.read.Segment, field_place: u32, compiled
     const field = try seg.dictionary.field(field_place) orelse return .{ .kind = .none };
     const key = try arena.alloc(u8, r.term_bytes);
     const frames = try arena.alloc(fst.Fst.Frame, key.len + 1);
-    var matcher: Matcher = .{ .arena = r.arena, .compiled = compiled, .states = try arena.alloc(spectra.Automaton.State, key.len + 1) };
+    var matcher: Matcher = .{ .run = r, .compiled = compiled, .states = try arena.alloc(spectra.Automaton.State, key.len + 1) };
     matcher.begin();
     var addresses: std.ArrayList(segment.terms.Address) = .empty;
     var walk = try field.keys.walk("", key, frames);
-    while (walk.nextWith(&matcher) catch return error.Corrupt) |entry| {
+    while (walk.nextWith(&matcher) catch |err| return if (err == error.Canceled) error.Canceled else error.Corrupt) |entry| {
         if (!try matcher.accepts(entry.key)) continue;
         if (addresses.items.len == r.limits.expansions) return error.TooManyTerms;
         try addresses.append(arena, try field.address(entry.value));
@@ -1095,7 +1106,7 @@ fn regexOf(r: *Run, seg: *const segment.read.Segment, field_place: u32, compiled
 /// whole-term search: Automaton.zig's recipe, so the terms are the ones an
 /// unbounded store would give.
 const Matcher = struct {
-    arena: Allocator,
+    run: *Run,
     compiled: *Compiled,
     /// The state after each byte of the path, the start's first.
     states: []spectra.Automaton.State,
@@ -1103,7 +1114,7 @@ const Matcher = struct {
     stepped: u64 = 0,
     rewalked: u64 = 0,
 
-    pub const Error = error{};
+    pub const Error = Io.Cancelable;
 
     fn begin(m: *Matcher) void {
         const a = m.compiled.automaton orelse return;
@@ -1118,7 +1129,8 @@ const Matcher = struct {
     }
 
     /// Whether a term may lie below `key`, its last byte the one stepped.
-    pub fn descend(m: *Matcher, key: []const u8) error{}!bool {
+    pub fn descend(m: *Matcher, key: []const u8) Io.Cancelable!bool {
+        try m.run.walked();
         if (!m.pruning) return true;
         const a = m.compiled.automaton.?;
         const steps = &m.compiled.steps.?;
@@ -1138,7 +1150,7 @@ const Matcher = struct {
             _ = m.giveUp();
         }
         const c = m.compiled;
-        if (c.search == null) c.search = try c.regex.cache(m.arena);
+        if (c.search == null) c.search = try c.regex.cache(m.run.arena);
         const found = c.regex.find(&c.search.?, key, .{ .anchored = .both }) catch
             aegis.assert.never("the parser refused a pattern whose lookaround a term could pass");
         return found != null;

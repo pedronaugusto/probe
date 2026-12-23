@@ -146,13 +146,14 @@ whole segment.
 
 ## Io, memory, cancellation
 
-Every call that reads or writes takes `io` and is canceled at its reads and writes; a search also checks
-for a cancel every 64 postings blocks, and a merge every MiB written. Files are read positionally, never
-memory-mapped, so every wait is cancelable. There is no shared block cache: each iterator holds its
-current block in a buffer of its own, so concurrent searches share nothing mutable and take no lock. The
-sections read whole at open (terms, lengths, ids, columns) have their CRC-32C checked then; postings,
-positions and stored blocks are read as needed, with structural checks on every read. One writer per
-directory; any number of readers, each a snapshot. Merging is never a thread of probe's.
+Every call that reads or writes takes `io` and is canceled at its reads and writes; a search also checks for
+a cancel every 64 postings blocks and every 4096 steps through a segment's terms, and a merge every MiB
+written. Files are read positionally, never memory-mapped, so every wait is cancelable. There is no shared
+block cache: each iterator holds its current block in a buffer of its own, so concurrent searches share
+nothing mutable and take no lock. The sections read whole at open (terms, lengths, ids, columns) have their
+CRC-32C checked then; postings, positions and stored blocks are read as needed, with structural checks on
+every read. One writer per directory; any number of readers, each a snapshot. Merging is never a thread of
+probe's.
 
 ## Safety
 

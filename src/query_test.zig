@@ -431,6 +431,35 @@ test "a prefix past the expansions is TooManyTerms before any postings are read"
     try expect.equal(@as(u64, 1), try exec.count(gpa, io, &r, &root, .{ .expansions = 4 }));
 }
 
+test "a search canceled as it walks a segment's terms for a pattern stops there" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var w: Writer = try .open(gpa, io, tmp.dir, &schema, .{ .durability = .none });
+    defer w.deinit(io);
+    // Ten thousand terms, a hundred a document.
+    for (0..100) |d| {
+        var buffer: [100 * 6]u8 = undefined;
+        var out: std.Io.Writer = .fixed(&buffer);
+        for (0..100) |i| try out.print("{d} ", .{10_000 + d * 100 + i});
+        try add(&w, .{ .id = d, .body = out.buffered(), .title = "", .tag = "a", .n = 0 }, d, false);
+    }
+    _ = try w.commit(io);
+    var r = try Reader.open(gpa, io, tmp.dir, &schema, .{});
+    defer r.deinit();
+    const fio = try shakedown.FaultIo.init(gpa, io, .{});
+    defer fio.deinit();
+    // The first walks by its automaton; the second has none, and searches
+    // each term. Neither matches one, so no posting is read.
+    for ([_][]const u8{ ".*z", ".*(?<=x)y" }) |pattern| {
+        const root: Node = .{ .regex = .{ .field = body, .pattern = pattern, .fold = true } };
+        try expect.equal(@as(u64, 0), try exec.count(gpa, io, &r, &root, .{}));
+        try fio.setPlan(&.{.{ .at = .{ .nth = .{ .call = .checkCancel, .n = 1 } }, .fault = .cancel }});
+        try expect.failure(error.Canceled, exec.count(gpa, fio.io(), &r, &root, .{}));
+        try fio.setPlan(&.{});
+    }
+}
+
 test "a query outside its schema or limits is refused" {
     const limits: Limits = .{ .clauses = 3, .depth = 2 };
     const ok: Node = .{ .term = .{ .field = body, .bytes = "a" } };
