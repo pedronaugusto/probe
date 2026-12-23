@@ -11,20 +11,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A document's id may be a text: `.id = .path` names any `[]const u8` field, and `probe.Id(Doc)` is then `[]const u8`, so `w.delete("notes/old.md")` deletes by it. A text id is held whole at any length up to `Limits.id_bytes` (4096, `FieldTooLong` past it), however its field is indexed; declare the field `.keyword` too to search by it. `delete` and `update` copy the id, and a hit's lives until `Hits.deinit`, after the reader too.
 - `Limits.id_bytes`, the longest text id.
 
-### Changed
-
-- Breaking: `Writer.commit` returns `u64`, the commit's generation: `const generation = try w.commit(io);`.
-- Breaking: `Writer.mergeStep` returns `?MergeReport`: null when no merge is due.
-- Breaking: `Query.parse` takes `[]const u8`: `Index.Query.parse(gpa, "level:ERR disk", .{})`.
-- Breaking: `OpenDiagnostic` is `OpenDiagnostics`, and `Options.diagnostic` and `ReadOptions.diagnostic` are `diagnostics`.
-- Breaking: `QueryDiagnostic` is `QueryDiagnostics`, and `Query.ParseOptions.diagnostic` is `diagnostics`.
-- Breaking: `OpenDiagnostics.mismatch.what` gains `id`, the ids' kind as recorded and as asked: a switch over it needs an arm.
-- Breaking: `OpenError` gains `VersionTooOld`, an index written before format 2, to be built again.
-- Breaking: segments and manifests are format 2, which records what the documents' ids are; an index of 0.1 is refused as `VersionTooOld` and is built again.
-- Breaking: `probe.Id(Doc)` reads the type of `Doc`'s id field, so that field is declared `aegis.id.Id(Doc, u64)`, `u64` or `[]const u8`, not `probe.Id(Doc)`.
-
 ### Breaking
 
+- `Writer.commit` returns `u64`, the commit's generation: `const generation = try w.commit(io);`.
+- `Writer.mergeStep` returns `?MergeReport`: null when no merge is due.
+- `Query.parse` takes `[]const u8`: `Index.Query.parse(gpa, "level:ERR disk", .{})`.
+- `OpenDiagnostic` is `OpenDiagnostics`, and `Options.diagnostic` and `ReadOptions.diagnostic` are `diagnostics`.
+- `QueryDiagnostic` is `QueryDiagnostics`, and `Query.ParseOptions.diagnostic` is `diagnostics`.
+- `OpenDiagnostics.mismatch.what` gains `id`, the ids' kind as recorded and as asked: a switch over it needs an arm.
+- `OpenError` gains `VersionTooOld`, an index written before format 2, to be built again.
+- segments and manifests are format 2, which records what the documents' ids are; an index of 0.1 is refused as `VersionTooOld` and is built again.
+- `probe.Id(Doc)` reads the type of `Doc`'s id field, so that field is declared `aegis.id.Id(Doc, u64)`, `u64` or `[]const u8`, not `probe.Id(Doc)`.
 - `SegmentRef` gains `snapshot`, the number that tells a writer's snapshot from any other of the process, 0 for a commit's own: one written out by hand names it. A hit or a cursor of one `Writer.reader` snapshot is `StaleHit` on every other; one of a commit is good on any snapshot of that commit.
 
 ### Fixed
