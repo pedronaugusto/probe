@@ -59,12 +59,14 @@ pub const Failed = struct {
     }
 };
 
-/// What a manifest is read against: the ids' kind, the schema and the term
-/// length the reader asks for, and where what differs is told.
+/// What a manifest is read against: the ids' kind, the schema, the term
+/// length and the document length the reader asks for, and where what
+/// differs is told.
 pub const Asked = struct {
     id: IdKind,
     fields: []const Schema.Field,
     term_bytes: u16,
+    document_bytes: u32,
     mismatch: ?*Manifest.Mismatch = null,
 };
 
@@ -112,6 +114,7 @@ pub fn manifest(arena: Allocator, io: Io, dir: Io.Dir, generation: u64, asked: A
         .id = asked.id,
         .fields = try Manifest.fieldsOf(arena, asked.fields),
         .term_bytes = asked.term_bytes,
+        .document_bytes = asked.document_bytes,
         .mismatch = asked.mismatch,
     });
 }

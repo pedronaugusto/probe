@@ -464,6 +464,33 @@ test "a stored document as long as the limits allow is read back" {
     try expectStored(.{}, &.{ .{ .seq = 1, .body = body[0..first] }, .{ .seq = 2, .body = body[0 .. 16 * mib], .n = std.math.maxInt(u64) } });
 }
 
+test "an index is opened with the document length it was written with" {
+    const Blobs = probe.Index(Blob);
+    const written: probe.Limits = .{ .document_bytes = 1024 };
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    {
+        const w = try Blobs.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none, .limits = written });
+        defer w.deinit(io);
+        try w.add(io, .{ .seq = 1, .body = "blob" });
+        _ = try w.commit(io);
+    }
+    for ([_]u32{ 1023, 1025 }) |document_bytes| {
+        const limits: probe.Limits = .{ .document_bytes = document_bytes };
+        var d: probe.OpenDiagnostics = .{};
+        try expect.failure(error.SchemaMismatch, Blobs.openReader(testing.allocator, io, tmp.dir, .{ .limits = limits, .diagnostics = &d }));
+        try expect.equal(@as(u32, 1024), d.mismatch.what.document_bytes.recorded);
+        try expect.equal(document_bytes, d.mismatch.what.document_bytes.asked);
+        d = .{};
+        try expect.failure(error.SchemaMismatch, Blobs.openWriter(testing.allocator, io, tmp.dir, .{ .limits = limits, .diagnostics = &d }));
+        try expect.equal(@as(u32, 1024), d.mismatch.what.document_bytes.recorded);
+    }
+    const w = try Blobs.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none, .limits = written });
+    defer w.deinit(io);
+    const r = try Blobs.openReader(testing.allocator, io, tmp.dir, .{ .limits = written });
+    defer r.deinit();
+}
+
 const Named = struct {
     seq: u64,
     path: []const u8,

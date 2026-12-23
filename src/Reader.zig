@@ -155,7 +155,7 @@ fn openFrom(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, o
 fn attempt(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, options: Options, previous: []const Segment) AttemptError!Reader {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const asked: committed.Asked = .{ .id = options.id, .fields = schema, .term_bytes = options.term_bytes, .mismatch = options.mismatch };
+    const asked: committed.Asked = .{ .id = options.id, .fields = schema, .term_bytes = options.term_bytes, .document_bytes = options.document_bytes, .mismatch = options.mismatch };
     const generation = try committed.newestGeneration(io, dir) orelse return error.NotFound;
     const m = committed.manifest(arena.allocator(), io, dir, generation, asked) catch |err| {
         committed.Failed.manifest(options.failed, generation);

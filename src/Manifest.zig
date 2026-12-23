@@ -10,11 +10,11 @@
 //!
 //! What is read is checked: the format this build reads (`VersionTooOld`
 //! or `VersionTooNew` otherwise), the generation the name says, the ids'
-//! kind, the fields and the term length the index is opened with
-//! (`SchemaMismatch` otherwise), a generation and a next segment number
-//! that a writer can count on from, segment numbers rising and below the
-//! next one to be given, each segment holding a document, and deletions each
-//! counting at least one document and fewer than the segment's, of a
+//! kind, the fields, the term length and the document length the index is
+//! opened with (`SchemaMismatch` otherwise), a generation and a next segment
+//! number that a writer can count on from, segment numbers rising and below
+//! the next one to be given, each segment holding a document, and deletions
+//! each counting at least one document and fewer than the segment's, of a
 //! generation no later than the manifest's. Bytes that break a rule are
 //! `error.Corrupt`. A segment's files carry their own checksums; the
 //! manifest's checks are its structure's.
@@ -44,6 +44,10 @@ generation: u64,
 next_segment: u64,
 /// The longest term the index holds, in bytes (`Limits.term_bytes`).
 term_bytes: u16,
+/// The most text a document of the index holds, in bytes
+/// (`Limits.document_bytes`): what a stored block decodes to follows from
+/// it.
+document_bytes: u32,
 /// What the documents' ids are.
 id: IdKind,
 fields: []const Field,
@@ -135,8 +139,8 @@ pub const ParseError = error{
     VersionTooOld,
     /// A format newer than this build reads.
     VersionTooNew,
-    /// Written with ids of another kind, other fields or another term
-    /// length than the index is opened with.
+    /// Written with ids of another kind, other fields, another term length
+    /// or another document length than the index is opened with.
     SchemaMismatch,
     OutOfMemory,
 };
@@ -148,14 +152,15 @@ pub const Expected = struct {
     id: IdKind,
     fields: []const Field,
     term_bytes: u16,
+    document_bytes: u32,
     /// Told what differs when the manifest is `SchemaMismatch`.
     mismatch: ?*Mismatch = null,
 };
 
 /// What differs in a manifest that is `SchemaMismatch`: the ids' kind, or
 /// else the first field, by place, recorded otherwise than asked or held by
-/// one of them alone, or else the term length; each as recorded and as
-/// asked.
+/// one of them alone, or else the term length, or else the document length;
+/// each as recorded and as asked.
 pub const Mismatch = struct {
     what: What = undefined,
     /// Holds the recorded field's name, cut to its length.
@@ -169,6 +174,7 @@ pub const Mismatch = struct {
         /// A side that has no field at `place` is null.
         field: struct { place: usize, recorded: ?Field, asked: ?Field },
         term_bytes: struct { recorded: u16, asked: u16 },
+        document_bytes: struct { recorded: u32, asked: u32 },
     };
 };
 
@@ -217,6 +223,10 @@ fn read(c: Context, bytes: []const u8) ParseError!Manifest {
     }
     if (m.term_bytes != c.expected.term_bytes) {
         if (c.expected.mismatch) |out| out.what = .{ .term_bytes = .{ .recorded = m.term_bytes, .asked = c.expected.term_bytes } };
+        return error.SchemaMismatch;
+    }
+    if (m.document_bytes != c.expected.document_bytes) {
+        if (c.expected.mismatch) |out| out.what = .{ .document_bytes = .{ .recorded = m.document_bytes, .asked = c.expected.document_bytes } };
         return error.SchemaMismatch;
     }
     var before: ?u64 = null;

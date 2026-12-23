@@ -6,15 +6,16 @@
 
 /// The most bytes of text one document's fields hold together
 /// (`error.FieldTooLong` past it, before it is analyzed), and never 2 GiB.
-/// An index is opened with at least what its writers had: stored fields that
-/// pass it are `error.Corrupt`.
+/// An index records it and is opened with the same (`error.SchemaMismatch`
+/// otherwise).
 document_bytes: u32 = 16 * 1024 * 1024,
 /// The longest text id (`error.FieldTooLong` past it). A path is at most
 /// 4096 bytes on Linux.
 id_bytes: u32 = 4096,
 /// The longest term an index holds, in bytes: a longer word is indexed cut
 /// to it, and searched for cut to it, whatever limits the query was read
-/// under.
+/// under. An index records it and is opened with the same
+/// (`error.SchemaMismatch` otherwise).
 term_bytes: u16 = 255,
 /// The most terms a prefix expands to (`error.TooManyTerms` past it).
 expansions: u32 = 1024,

@@ -19,8 +19,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `OpenDiagnostic` is `OpenDiagnostics`, and `Options.diagnostic` and `ReadOptions.diagnostic` are `diagnostics`.
 - `QueryDiagnostic` is `QueryDiagnostics`, and `Query.ParseOptions.diagnostic` is `diagnostics`.
 - `OpenDiagnostics.mismatch.what` gains `id`, the ids' kind as recorded and as asked: a switch over it needs an arm.
+- An index is opened with the `Limits.document_bytes` it was written with, as with its `term_bytes`: another is `SchemaMismatch`, and `OpenDiagnostics.mismatch.what` gains `document_bytes`, as recorded and as asked. To change the limit, build the index again.
 - `OpenError` gains `VersionTooOld`, an index written before format 2, to be built again.
-- segments and manifests are format 2, which records what the documents' ids are; an index of 0.1 is refused as `VersionTooOld` and is built again.
+- Segments and manifests are format 2, which records what the documents' ids are and the `Limits.document_bytes` the index was written with; an index of 0.1 is refused as `VersionTooOld` and is built again.
 - `probe.Id(Doc)` reads the type of `Doc`'s id field, so that field is declared `aegis.id.Id(Doc, u64)`, `u64` or `[]const u8`, not `probe.Id(Doc)`.
 - `SegmentRef` gains `snapshot`, the number that tells a writer's snapshot from any other of the process, 0 for a commit's own: one written out by hand names it. A hit or a cursor of one `Writer.reader` snapshot is `StaleHit` on every other; one of a commit is good on any snapshot of that commit.
 

@@ -18,7 +18,7 @@ const schema = [_]Manifest.Field{
 };
 
 fn expectedOf(m: Manifest) Manifest.Expected {
-    return .{ .generation = m.generation, .id = m.id, .fields = m.fields, .term_bytes = m.term_bytes };
+    return .{ .generation = m.generation, .id = m.id, .fields = m.fields, .term_bytes = m.term_bytes, .document_bytes = m.document_bytes };
 }
 
 /// A manifest that keeps every rule, its segments in `buffer`.
@@ -39,6 +39,7 @@ fn manifestOf(s: *shakedown.Source, buffer: []Manifest.Segment) Manifest {
         .generation = generation,
         .next_segment = number + gen.intRange(s, u64, 0, 3),
         .term_bytes = gen.intRange(s, u16, 1, 255),
+        .document_bytes = gen.int(s, u32),
         .id = gen.enumValue(s, IdKind),
         .fields = schema[0..gen.intRange(s, usize, 0, schema.len)],
         .segments = buffer[0..count],
@@ -57,6 +58,7 @@ fn expectSame(want: Manifest, got: Manifest) !void {
     try expect.equal(want.generation, got.generation);
     try expect.equal(want.next_segment, got.next_segment);
     try expect.equal(want.term_bytes, got.term_bytes);
+    try expect.equal(want.document_bytes, got.document_bytes);
     try expect.equal(want.id, got.id);
     try expect.equal(want.fields.len, got.fields.len);
     for (want.fields, got.fields) |w, g| {
@@ -80,7 +82,7 @@ test "a manifest that keeps every rule reads back as written" {
     try shakedown.check(testing.allocator, {}, roundTrip, .{ .seed = 0x6d616e69, .cases = 500 });
 }
 
-const Broken = enum { generation, term_bytes, id, fields, field, format, older, newer, order, number, last, empty, none_deleted, all_deleted, later_deletions };
+const Broken = enum { generation, term_bytes, document_bytes, id, fields, field, format, older, newer, order, number, last, empty, none_deleted, all_deleted, later_deletions };
 
 fn breaks(_: void, case: *shakedown.Case) anyerror!void {
     const s = case.source;
@@ -98,6 +100,10 @@ fn breaks(_: void, case: *shakedown.Case) anyerror!void {
         },
         .term_bytes => blk: {
             m.term_bytes = if (m.term_bytes == 255) 1 else m.term_bytes + 1;
+            break :blk error.SchemaMismatch;
+        },
+        .document_bytes => blk: {
+            m.document_bytes +%= gen.intRange(s, u32, 1, 5);
             break :blk error.SchemaMismatch;
         },
         .id => blk: {
@@ -184,7 +190,7 @@ fn breaks(_: void, case: *shakedown.Case) anyerror!void {
 
 /// The mismatch names the ids' kind, or else the first field, by place, that
 /// `recorded` and `asked` hold otherwise or one of them alone, or else the
-/// term length.
+/// term length, or else the document length.
 fn expectMismatch(got: Manifest.Mismatch, recorded: Manifest, asked: Manifest.Expected) !void {
     if (recorded.id != asked.id) return expect.equal(Manifest.Mismatch.What{ .id = .{ .recorded = recorded.id, .asked = asked.id } }, got.what);
     const fields = @min(recorded.fields.len, asked.fields.len);
@@ -204,7 +210,8 @@ fn expectMismatch(got: Manifest.Mismatch, recorded: Manifest, asked: Manifest.Ex
         if (a) |field| try testing.expectEqualStrings(field.name, f.asked.?.name);
         return;
     }
-    try expect.equal(Manifest.Mismatch.What{ .term_bytes = .{ .recorded = recorded.term_bytes, .asked = asked.term_bytes } }, got.what);
+    if (recorded.term_bytes != asked.term_bytes) return expect.equal(Manifest.Mismatch.What{ .term_bytes = .{ .recorded = recorded.term_bytes, .asked = asked.term_bytes } }, got.what);
+    try expect.equal(Manifest.Mismatch.What{ .document_bytes = .{ .recorded = recorded.document_bytes, .asked = asked.document_bytes } }, got.what);
 }
 
 fn withoutName(f: Manifest.Field) Manifest.Field {
@@ -219,7 +226,7 @@ test "each rule a manifest breaks is refused with its error" {
 
 test "a manifest is written to be read by a person" {
     const segments = [_]Manifest.Segment{ .{ .number = 3, .docs = 1000, .deletions = .{ .generation = 6, .count = 10 } }, .{ .number = 5, .docs = 20 } };
-    const m: Manifest = .{ .generation = 7, .next_segment = 6, .term_bytes = 255, .id = .integer, .fields = schema[1..2], .segments = &segments };
+    const m: Manifest = .{ .generation = 7, .next_segment = 6, .term_bytes = 255, .document_bytes = 16777216, .id = .integer, .fields = schema[1..2], .segments = &segments };
     const bytes = try written(testing.allocator, m);
     defer testing.allocator.free(bytes);
     try testing.expectEqualStrings(
@@ -228,6 +235,7 @@ test "a manifest is written to be read by a person" {
         \\  "generation": 7,
         \\  "next_segment": 6,
         \\  "term_bytes": 255,
+        \\  "document_bytes": 16777216,
         \\  "id": "integer",
         \\  "fields": [
         \\    {
@@ -300,7 +308,7 @@ fn readAny(bytes: []const u8, expected: Manifest.Expected) !void {
 
 fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
     var bytes: [256]u8 = undefined;
-    try readAny(gen.bytesInto(case.source, &bytes), .{ .generation = 0, .id = .integer, .fields = &.{}, .term_bytes = 255 });
+    try readAny(gen.bytesInto(case.source, &bytes), .{ .generation = 0, .id = .integer, .fields = &.{}, .term_bytes = 255, .document_bytes = 0 });
 }
 
 test "fuzz: any bytes are refused as a manifest, or read as one that keeps every rule" {

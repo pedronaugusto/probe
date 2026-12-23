@@ -63,10 +63,11 @@ segment is open, so a delete and a hit read no stored block to name a document. 
 it keeps, and a search copies its hits' ids, so neither depends on the caller's bytes or the reader.
 
 The manifest is JSON through strand, a few lines readable by hand. It records what the ids are and the
-schema (fields, kinds, a numeric field's sign, the term length), so an index written with ids of another
-kind or with other fields is `SchemaMismatch`, a healthy index refused, with a diagnostic naming the first
-difference. A text field's `k1` and `b` are read when a query is scored, never stored, so changing them
-never refuses an index.
+schema (fields, kinds, a numeric field's sign), the term length and the document length
+(`Limits.document_bytes`, which bounds what a stored block decodes to), so an index written with ids of
+another kind, with other fields or under another of the two limits is `SchemaMismatch`, a healthy index
+refused, with a diagnostic naming the first difference. A text field's `k1` and `b` are read when a
+query is scored, never stored, so changing them never refuses an index.
 
 **The writer lock** is std's advisory lock on a lock file in the index directory (`flock` on POSIX,
 `LockFileEx` on Windows): the kernel releases it when the process dies, so a crashed writer never leaves

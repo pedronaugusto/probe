@@ -74,7 +74,7 @@ fn expectPruned(dir: std.Io.Dir, id_kind: IdKind, keep: u8) !void {
     for (generations.items) |g| {
         var name_buffer: [Manifest.name_bytes]u8 = undefined;
         const bytes = try dir.readFileAlloc(io, Manifest.name(&name_buffer, g), a, .unlimited);
-        const m = try Manifest.parse(a, .init(bytes), .{ .generation = g, .id = id_kind, .fields = try Manifest.fieldsOf(a, &schema), .term_bytes = 255 });
+        const m = try Manifest.parse(a, .init(bytes), .{ .generation = g, .id = id_kind, .fields = try Manifest.fieldsOf(a, &schema), .term_bytes = 255, .document_bytes = 16 * 1024 * 1024 });
         for (m.segments) |s| {
             try numbers.put(a, s.number, {});
             if (s.deletions) |d| try deletions.put(a, .{ s.number, d.generation }, {});

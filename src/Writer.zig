@@ -192,7 +192,7 @@ pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, o
     const max_block = w.maxBlock();
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const asked: committed.Asked = .{ .id = options.id, .fields = schema, .term_bytes = options.term_bytes, .mismatch = options.mismatch };
+    const asked: committed.Asked = .{ .id = options.id, .fields = schema, .term_bytes = options.term_bytes, .document_bytes = options.document_bytes, .mismatch = options.mismatch };
     if (try committed.newestGeneration(io, dir)) |generation| {
         const m = committed.manifest(arena.allocator(), io, dir, generation, asked) catch |err| {
             committed.Failed.manifest(options.failed, generation);
@@ -456,6 +456,7 @@ pub fn commit(w: *Writer, io: Io) CommitError!u64 {
         .generation = generation,
         .next_segment = w.next_segment,
         .term_bytes = w.options.term_bytes,
+        .document_bytes = w.options.document_bytes,
         .id = w.options.id,
         .fields = try Manifest.fieldsOf(a, w.schema),
         .segments = entries.items,
@@ -480,7 +481,7 @@ fn settle(w: *Writer, io: Io) error{ ReadFailed, WriteFailed, Canceled, OutOfMem
     var arena: std.heap.ArenaAllocator = .init(w.gpa);
     defer arena.deinit();
     const dir = w.dir.get();
-    const asked: committed.Asked = .{ .id = w.options.id, .fields = w.schema, .term_bytes = w.options.term_bytes };
+    const asked: committed.Asked = .{ .id = w.options.id, .fields = w.schema, .term_bytes = w.options.term_bytes, .document_bytes = w.options.document_bytes };
     const manifest = committed.manifest(arena.allocator(), io, dir, w.generation + 1, asked) catch |err| switch (err) {
         error.NotFound => {
             w.unsettled = null;
@@ -691,6 +692,7 @@ pub fn mergeStep(w: *Writer, io: Io, diagnostic: ?*merge.Diagnostic) MergeError!
         .generation = generation,
         .next_segment = number + 1,
         .term_bytes = w.options.term_bytes,
+        .document_bytes = w.options.document_bytes,
         .id = w.options.id,
         .fields = try Manifest.fieldsOf(a, w.schema),
         .segments = entries.items,
@@ -789,7 +791,7 @@ fn prune(w: *Writer, io: Io) PruneError!void {
     // What the kept manifests name: each segment, and its deletions file.
     var named: std.AutoHashMapUnmanaged(files.Named, void) = .empty;
     for (generations.items[0..keep]) |g| {
-        const m = committed.manifest(a, io, dir, g, .{ .id = w.options.id, .fields = w.schema, .term_bytes = w.options.term_bytes }) catch |err| switch (err) {
+        const m = committed.manifest(a, io, dir, g, .{ .id = w.options.id, .fields = w.schema, .term_bytes = w.options.term_bytes, .document_bytes = w.options.document_bytes }) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             error.OutOfMemory => return error.OutOfMemory,
             // A kept manifest that cannot be read keeps everything.
