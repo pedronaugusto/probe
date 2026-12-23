@@ -279,11 +279,10 @@ fn explore(proof: Proof, preemptions: u8) !void {
     if (proof.search) try testing.expect(searches_outlived.load(.monotonic) > 0);
 }
 
-// Measured on macOS: the commit's search is 1,305 runs, the merge's 1,670,
-// each a few tens of seconds in Debug, inside the watchdog with room. With
-// a search beside them, 2,342 runs and 2,792, about a minute each; in all
-// but a few dozen the search was still reading when the writer had removed
-// the files it reads.
+// What each exploration counts: its runs, one for every order of the writer's
+// calls and the reader's within the preemptions allowed. With a search
+// beside the writer it counts too the runs whose search is still reading
+// when the writer has removed the files it reads.
 test "a reader opening beside a commit that removes the segment its manifest named holds one commit whole, in every order within two preemptions" {
     try explore(.{ .scenario = .commit, .search = false }, 2);
 }

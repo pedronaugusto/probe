@@ -209,12 +209,12 @@ fn everyCrashIn(shard: shakedown.EveryCrashOptions.Shard, merge: bool) !void {
     try testing.expect(done.runs > 1);
 }
 
-// The sweep, measured on macOS (Darwin's sync model): the clean run is 300
-// steps; at its crash points the disk can come back in 240 states, each
-// recovered and checked, and 14,959 more images that repeat one of them,
-// none past the 512-state bound. In four ranges each stays well inside the
-// runner's watchdog under emulation; a state two ranges reach is recovered
-// in each.
+// What the sweep counts: the steps of the clean run, each a crash point;
+// the states the disk can come back in at them, each recovered and checked;
+// and the images that repeat one of those, which are not. The states are the
+// platform's sync model's, and no point has more than the 512 allowed. The
+// points are dealt in four ranges for the runner's watchdog under emulation;
+// a state two ranges reach is recovered in each.
 test "every crash: three commits, points 1 of 4" {
     try everyCrashIn(.{ .index = 0, .count = 4 }, false);
 }
@@ -231,9 +231,8 @@ test "every crash: three commits, points 4 of 4" {
     try everyCrashIn(.{ .index = 3, .count = 4 }, false);
 }
 
-// The merge's sweep, measured the same way: two commits, then a merge of
-// their two segments, 292 steps; 200 states recovered and checked, 9,908
-// images repeating one of them, none past the bound.
+// The merge's sweep, which counts the same: two commits, then a merge of
+// their two segments.
 test "every crash: two commits and a merge, points 1 of 4" {
     try everyCrashIn(.{ .index = 0, .count = 4 }, true);
 }
@@ -425,9 +424,9 @@ fn everyFaultIn(shard: @FieldType(shakedown.EveryFaultOptions, "shard")) !void {
     try testing.expect(done.runs > 1);
 }
 
-// Measured on macOS: the clean run is 243 steps and the sweep 415 runs,
-// 40 of whose calls (airlock's syncs, run concurrently) were still waiting
-// when their run's fault fired; well under half a minute in Debug.
+// What the sweep counts: the clean run's steps, and a run for each failure
+// tried at each of its calls. Some calls (airlock's syncs, run concurrently)
+// are still waiting when their run's fault fires.
 test "every fault: a commit and a merge, any call failing, leave one commit whole" {
     try everyFaultIn(.{});
 }
