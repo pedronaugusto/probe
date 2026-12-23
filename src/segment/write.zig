@@ -121,6 +121,18 @@ pub const Ids = union(IdKind) {
         }
     }
 
+    /// Drops the ids past the first `docs` documents'.
+    fn shrink(ids: *Ids, docs: usize) void {
+        if (docs >= ids.len()) return;
+        switch (ids.*) {
+            .integer => |*list| list.shrinkRetainingCapacity(docs),
+            .text => |*t| {
+                t.bytes.shrinkRetainingCapacity(if (docs == 0) 0 else @intCast(t.ends.items[docs - 1]));
+                t.ends.shrinkRetainingCapacity(docs);
+            },
+        }
+    }
+
     /// The documents whose ids are held.
     fn len(ids: *const Ids) usize {
         return switch (ids.*) {
@@ -167,6 +179,11 @@ const Term = struct {
     postings: std.ArrayList(postings.Posting) = .empty,
     /// Every token of every posting, in order; a posting's are its freq.
     tokens: std.ArrayList(positions.Token) = .empty,
+
+    fn deinit(t: *Term, gpa: Allocator) void {
+        t.postings.deinit(gpa);
+        t.tokens.deinit(gpa);
+    }
 };
 
 /// A field's terms, for a text field its lengths, and for a numeric field
@@ -208,10 +225,7 @@ pub const Builder = struct {
 
     pub fn deinit(b: *Builder) void {
         for (b.fields) |*f| {
-            for (f.terms.items) |*t| {
-                t.postings.deinit(b.gpa);
-                t.tokens.deinit(b.gpa);
-            }
+            for (f.terms.items) |*t| t.deinit(b.gpa);
             f.terms.deinit(b.gpa);
             f.places.deinit(b.gpa);
             f.lengths.deinit(b.gpa);
@@ -226,10 +240,12 @@ pub const Builder = struct {
     }
 
     /// Adds `doc`, which becomes the segment's next document; its doc id.
+    /// One that fails leaves the builder holding nothing of `doc`.
     pub fn add(b: *Builder, doc: Document) Allocator.Error!u32 {
         aegis.assert.invariant(doc.values.len == b.schema.len, "a document has a value for each field");
         aegis.assert.invariant(b.docs < std.math.maxInt(u32), "a segment holds fewer than 2^32 documents");
         const id = b.docs;
+        errdefer b.undo();
         for (b.schema, b.fields, doc.values) |schema, *field, value| switch (value) {
             .text => |text| {
                 aegis.assert.invariant(schema.kind == .text, "a text value is a text field's");
@@ -257,10 +273,39 @@ pub const Builder = struct {
             };
             n += 1;
         }
-        try b.store.add(b.stored[0..n]);
         try b.ids.append(b.gpa, doc.id);
+        // The store last: a block it closes is not opened again.
+        try b.store.add(b.stored[0..n]);
         b.docs += 1;
         return id;
+    }
+
+    /// Drops what an `add` that failed gathered of its document, the one
+    /// after `docs`: all but the store, which undoes its own.
+    fn undo(b: *Builder) void {
+        for (b.schema, b.fields) |schema, *field| {
+            for (field.terms.items) |*t| {
+                const items = t.postings.items;
+                if (items.len == 0 or items[items.len - 1].doc != b.docs) continue;
+                if (schema.positions) t.tokens.shrinkRetainingCapacity(t.tokens.items.len - items[items.len - 1].freq);
+                t.postings.shrinkRetainingCapacity(items.len - 1);
+            }
+            // The terms first met in the document come after every other,
+            // and are the ones left with no posting.
+            var kept = field.terms.items.len;
+            while (kept > 0 and field.terms.items[kept - 1].postings.items.len == 0) {
+                kept -= 1;
+                field.terms.items[kept].deinit(b.gpa);
+            }
+            if (kept < field.terms.items.len) {
+                var it = field.places.iterator();
+                while (it.next()) |e| if (e.value_ptr.* >= kept) field.places.removeByPtr(e.key_ptr);
+                field.terms.shrinkRetainingCapacity(kept);
+            }
+            if (field.lengths.items.len > b.docs) field.total -= field.lengths.pop().?;
+            if (field.column.items.len > b.docs) _ = field.column.pop();
+        }
+        b.ids.shrink(b.docs);
     }
 
     fn analyze(b: *Builder, comptime Tokens: type, schema: Schema.Field, field: *Field, doc: u32, text: []const u8) Allocator.Error!u32 {
@@ -274,7 +319,8 @@ pub const Builder = struct {
         return count;
     }
 
-    /// Counts one occurrence of `term` in `doc`.
+    /// Counts one occurrence of `term` in `doc`. A posting's tokens are as
+    /// many as it counts, even after a failure.
     fn note(b: *Builder, field: *Field, term: []const u8, doc: u32, token: ?positions.Token) Allocator.Error!void {
         const slot = try field.places.getOrPut(b.gpa, term);
         if (!slot.found_existing) {
@@ -284,10 +330,11 @@ pub const Builder = struct {
             try field.terms.append(b.gpa, .{});
         }
         const t = &field.terms.items[slot.value_ptr.*];
+        if (token != null) try t.tokens.ensureUnusedCapacity(b.gpa, 1);
         const items = t.postings.items;
         if (items.len == 0 or items[items.len - 1].doc != doc) try t.postings.append(b.gpa, .{ .doc = doc, .freq = 0 });
         t.postings.items[t.postings.items.len - 1].freq += 1;
-        if (token) |tk| try t.tokens.append(b.gpa, tk);
+        if (token) |tk| t.tokens.appendAssumeCapacity(tk);
     }
 
     /// The segment's file, as segment `segment`: its bytes, the caller's.

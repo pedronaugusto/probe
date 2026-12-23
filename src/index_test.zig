@@ -1,9 +1,9 @@
 //! The index of a document type, as a program uses it: documents added and
 //! committed, a snapshot searched by a query parsed or built, hits sorted
 //! and paged, totals counted to a threshold, stored fields read back typed,
-//! a hit of another snapshot refused, an index that will not open saying
-//! why and where, documents named by a text, and an aegis instant as a
-//! numeric field.
+//! a hit of another snapshot refused, a document that ran out of memory left
+//! out whole, an index that will not open saying why and where, documents
+//! named by a text, and an aegis instant as a numeric field.
 const std = @import("std");
 const aegis = @import("aegis");
 const probe = @import("probe.zig");
@@ -207,6 +207,74 @@ test "a hit is read only by the snapshot it came from" {
     try expect.failure(error.StaleHit, new.stored(io, hits.hits[0], arena.allocator()));
     try expect.failure(error.StaleHit, new.search(io, &q, .{ .after = hits.next orelse Index.Cursor{ .segment = hits.hits[0].segment, .last = .{ .segment = 0, .doc = 0, .score = 0 } } }));
     _ = try old.stored(io, hits.hits[0], arena.allocator());
+}
+
+/// The hits of `text` in `r`, their ids rising, are of the documents `want`,
+/// each with its stored fields.
+fn expectFound(r: *const Index.Reader, text: []const u8, want: []const Entry) !void {
+    var q = try parsed(text);
+    defer q.deinit();
+    var hits = try r.search(io, &q, .{ .top = .literal(10), .sort = .{ .field = .{ .by = .at } } });
+    defer hits.deinit();
+    try expect.equal(want.len, hits.hits.len);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for (want, hits.hits) |e, h| {
+        try expect.equal(e.seq.raw(), h.id.raw());
+        const s = try r.stored(io, h, arena.allocator());
+        try expect.equal(e.at, s.at);
+        try testing.expectEqualStrings(e.level, s.level);
+        try testing.expectEqualStrings(e.message, s.message);
+    }
+}
+
+test "an add or an update that runs out of memory holds nothing of its document" {
+    // Long enough that its stored fields close a block of their own.
+    const message = "zebra disk zebra" ++ @as([17 * 1024]u8, @splat(' ')) ++ "quagga";
+    const one = entry(1, 1, "INFO", "disk ok");
+    const two = entry(2, 2, "ERR", "disk full");
+    const last = entry(4, 4, "INFO", "disk ok again");
+    // Added, or taking the place of the first or of the second.
+    for ([_]u64{ 3, 1, 2 }) |seq| {
+        const third = entry(seq, 3, "FATAL", message);
+        var n: usize = 0;
+        while (true) : (n += 1) {
+            var tmp = testing.tmpDir(.{ .iterate = true });
+            defer tmp.cleanup();
+            // Every growth is an allocation of its own, so each is refused once.
+            var failing: testing.FailingAllocator = .init(testing.allocator, .{ .resize_fail_index = 0 });
+            const w = try Index.openWriter(failing.allocator(), io, tmp.dir, .{ .durability = .none });
+            defer w.deinit(io);
+            // The first in a committed segment, the second in the one being built.
+            try w.add(io, one);
+            _ = try w.commit(io);
+            try w.add(io, two);
+            failing.fail_index = failing.alloc_index + n;
+            const result = if (seq == 3) w.add(io, third) else w.update(io, third);
+            failing.fail_index = std.math.maxInt(usize);
+            const held = if (result) |_| true else |err| held: {
+                try expect.equal(error.OutOfMemory, err);
+                break :held false;
+            };
+            try w.add(io, last);
+            _ = try w.commit(io);
+            const r = try Index.openReader(testing.allocator, io, tmp.dir, .{});
+            defer r.deinit();
+            const all: []const Entry = if (!held) &.{ one, two, last } else switch (seq) {
+                1 => &.{ two, third, last },
+                2 => &.{ one, third, last },
+                else => &.{ one, two, third, last },
+            };
+            try expectFound(r, "*", all);
+            try expectFound(r, "disk", all);
+            for ([_][]const u8{ "zebra", "quagga", "level:FATAL", "\"zebra disk zebra\"" }) |text| {
+                try expectFound(r, text, if (held) &.{third} else &.{});
+            }
+            try expectFound(r, "level:ERR", if (held and seq == 2) &.{} else &.{two});
+            if (!failing.has_induced_failure) break;
+        }
+        try testing.expect(n > 5);
+    }
 }
 
 const Other = struct {

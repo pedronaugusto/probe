@@ -73,8 +73,11 @@ pub const Writer = struct {
         w.compressor.deinit();
     }
 
-    /// The next document's stored values, in the order of the stored fields.
+    /// The next document's stored values, in the order of the stored
+    /// fields. One that fails leaves the store as it was.
     pub fn add(w: *Writer, values: []const Value) Allocator.Error!void {
+        const before = w.raw.items.len;
+        errdefer w.raw.shrinkRetainingCapacity(before);
         for (values) |v| switch (v) {
             .bytes => |b| {
                 try varint.append(w.gpa, &w.raw, b.len);
@@ -83,14 +86,17 @@ pub const Writer = struct {
             .numeric => |n| try varint.append(w.gpa, &w.raw, n),
         };
         w.docs += 1;
+        errdefer w.docs -= 1;
         if (w.raw.items.len >= block_bytes) try w.close();
     }
 
-    /// Compresses the block gathered so far, if it holds a document.
+    /// Compresses the block gathered so far, if it holds a document. One
+    /// that fails leaves the block to be gathered on.
     pub fn close(w: *Writer) Allocator.Error!void {
         if (w.docs == w.first) return;
         aegis.assert.invariant(w.raw.items.len <= std.math.maxInt(u32), "a block decodes to less than 4 GiB");
         const start = w.taken_bytes + w.data.items.len;
+        try w.table.ensureUnusedCapacity(w.gpa, entry_bytes);
         try w.data.ensureUnusedCapacity(w.gpa, warp.lz4.blockBound(w.raw.items.len));
         const len = w.compressor.compressBlock(w.raw.items, w.data.unusedCapacitySlice(), .{}) catch aegis.assert.never("an output of blockBound bytes always holds the block");
         w.data.items.len += len;
@@ -99,7 +105,7 @@ pub const Writer = struct {
         std.mem.writeInt(u32, entry[4..8], @intCast(w.raw.items.len), .little);
         std.mem.writeInt(u64, entry[8..16], start, .little);
         std.mem.writeInt(u32, entry[16..20], @intCast(len), .little);
-        try w.table.appendSlice(w.gpa, &entry);
+        w.table.appendSliceAssumeCapacity(&entry);
         w.blocks += 1;
         w.first = w.docs;
         w.raw.clearRetainingCapacity();

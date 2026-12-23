@@ -153,7 +153,8 @@ pub fn Index(comptime Doc: type) type {
 
             /// Adds `doc`, copying what it keeps; `FieldTooLong` when its
             /// text passes `Limits.document_bytes` or its text id
-            /// `Limits.id_bytes`, before it is analyzed.
+            /// `Limits.id_bytes`, before it is analyzed. One that fails adds
+            /// nothing.
             pub fn add(w: *Writer, io: Io, doc: Doc) AddError!void {
                 var values: [fields.len]segment.write.Value = undefined;
                 try w.documentOf(&doc, &values);
@@ -162,13 +163,14 @@ pub fn Index(comptime Doc: type) type {
 
             /// Deletes every document added with `id` before; a text id is
             /// copied. One longer than the `Limits.id_bytes` the documents
-            /// were added under deletes nothing: none was added.
+            /// were added under deletes nothing: none was added. One that
+            /// fails deletes nothing.
             pub fn delete(w: *Writer, id: Id) AddError!void {
                 try w.inner.delete(keyOf(id));
             }
 
             /// Deletes the documents of `doc`'s id, then adds `doc` as `add`
-            /// does; one that is `FieldTooLong` deletes nothing.
+            /// does; one that fails does neither.
             pub fn update(w: *Writer, io: Io, doc: Doc) AddError!void {
                 var values: [fields.len]segment.write.Value = undefined;
                 try w.documentOf(&doc, &values);
@@ -176,13 +178,15 @@ pub fn Index(comptime Doc: type) type {
             }
 
             /// Closes what was added since into a segment the writer's
-            /// snapshots see; not durable.
+            /// snapshots see; not durable. One that fails keeps what was
+            /// added, for the next refresh or commit.
             pub fn refresh(w: *Writer, io: Io) FlushError!void {
                 try w.inner.refresh(io);
             }
 
             /// Makes what was added durable: the files synced, then the
             /// manifest replaced. Its generation, which names the commit.
+            /// One that fails keeps what was added, for the next.
             pub fn commit(w: *Writer, io: Io) CommitError!u64 {
                 return w.inner.commit(io);
             }

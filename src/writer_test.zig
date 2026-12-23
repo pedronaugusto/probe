@@ -3,8 +3,9 @@
 //! holding exactly the model's live documents, a reopen exactly the last
 //! commit's, and the directory no manifest past the retention nor a file
 //! none of the kept manifests names; with ids of either kind. A commit that
-//! runs out of memory keeps what was added for the next. A second writer is
-//! refused while the first holds the lock.
+//! runs out of memory keeps what was added for the next, and a document that
+//! fills the segment being built is held once. A second writer is refused
+//! while the first holds the lock.
 const std = @import("std");
 const shakedown = @import("shakedown");
 const Writer = @import("Writer.zig");
@@ -278,6 +279,34 @@ test "a commit that runs out of memory keeps what was added and deleted for the 
         // Each allocation of the commit was refused once.
         try testing.expect(n > 10);
     }
+}
+
+test "a document that fills the segment being built is held once, whether the segment can be closed or not" {
+    var n: usize = 0;
+    while (true) : (n += 1) {
+        var tmp = testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        var failing: testing.FailingAllocator = .init(testing.allocator, every_growth);
+        // Every document fills it.
+        var w: Writer = try .open(failing.allocator(), io, tmp.dir, &schema, .{ .durability = .none, .buffer_bytes = 1 });
+        defer w.deinit(io);
+        const first: Doc = .{ .id = 1, .serial = 0 };
+        const second: Doc = .{ .id = 2, .serial = 1 };
+        try put(&w, .integer, first, false);
+        try expect.equal(@as(usize, 1), w.live.items.len);
+        failing.fail_index = failing.alloc_index + n;
+        // Added again only where the add says it was not.
+        const added = put(&w, .integer, second, false);
+        failing.fail_index = std.math.maxInt(usize);
+        added catch |err| {
+            try expect.equal(error.OutOfMemory, err);
+            try put(&w, .integer, second, false);
+        };
+        try w.refresh(io);
+        try expectHolds(&w, &.{ first, second });
+        if (!failing.has_induced_failure) break;
+    }
+    try testing.expect(n > 10);
 }
 
 test "a second writer of a directory is refused while the first holds its lock" {
