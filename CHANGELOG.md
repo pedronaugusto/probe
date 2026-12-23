@@ -26,6 +26,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - `refresh` and `commit` that run out of memory keep every document added and deleted since the last segment closed, for the next call to close.
+- A writer and any number of readers share one directory handle: each listing of the directory reads through a handle of its own, and a writer removes no file unless its listing holds its last commit.
 - `add`, `delete` and `update` are done whole or not at all: one that runs out of memory holds nothing of its document and deletes nothing. A document that fills the buffer is held whether its segment can be closed at once or not; the next call closes it.
 
 ## [0.1.1] - 2026-12-20

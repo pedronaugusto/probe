@@ -68,11 +68,25 @@ pub const Asked = struct {
     mismatch: ?*Manifest.Mismatch = null,
 };
 
+/// `dir` opened again to be listed once, which the caller closes. How far a
+/// listing has read is kept with the open directory, not with the iterator,
+/// so two through one handle move each other: each has a handle of its own.
+pub fn listing(io: Io, dir: Io.Dir) Error!Io.Dir {
+    return dir.openDir(io, ".", .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => error.NotFound,
+        error.Canceled => error.Canceled,
+        error.SystemResources => error.OutOfMemory,
+        else => error.ReadFailed,
+    };
+}
+
 /// The newest generation a manifest in `dir` has, or null in a directory
 /// that has none.
 pub fn newestGeneration(io: Io, dir: Io.Dir) Error!?u64 {
+    const own = try listing(io, dir);
+    defer own.close(io);
     var highest: ?u64 = null;
-    var it = dir.iterate();
+    var it = own.iterate();
     while (it.next(io) catch |err| return listed(err)) |entry| {
         const generation = Manifest.generationOf(entry.name) orelse continue;
         if (highest == null or generation > highest.?) highest = generation;

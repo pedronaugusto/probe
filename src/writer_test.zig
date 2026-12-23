@@ -4,8 +4,9 @@
 //! commit's, and the directory no manifest past the retention nor a file
 //! none of the kept manifests names; with ids of either kind. A commit that
 //! runs out of memory keeps what was added for the next, and a document that
-//! fills the segment being built is held once. A second writer is refused
-//! while the first holds the lock.
+//! fills the segment being built is held once. No listing of the directory
+//! is moved by another, and one that misses the last commit removes no file.
+//! A second writer is refused while the first holds the lock.
 const std = @import("std");
 const shakedown = @import("shakedown");
 const Writer = @import("Writer.zig");
@@ -279,6 +280,85 @@ test "a commit that runs out of memory keeps what was added and deleted for the 
         // Each allocation of the commit was refused once.
         try testing.expect(n > 10);
     }
+}
+
+/// `testing.io`, but for listings that end before they read a name: what a
+/// listing through a handle gives when another through it has read on to the
+/// directory's end.
+const Listings = struct {
+    /// The handle whose listings end, or null for every handle.
+    var through: ?std.Io.Dir.Handle = null;
+    /// How many more listings end.
+    var ending: u32 = 0;
+
+    var vtable: std.Io.VTable = undefined;
+
+    fn start() std.Io {
+        vtable = testing.io.vtable.*;
+        vtable.dirRead = read;
+        return .{ .userdata = testing.io.userdata, .vtable = &vtable };
+    }
+
+    fn read(userdata: ?*anyopaque, r: *std.Io.Dir.Reader, out: []std.Io.Dir.Entry) std.Io.Dir.Reader.Error!usize {
+        if (ending > 0 and r.state == .reset and (through == null or through.? == r.dir.handle)) {
+            ending -= 1;
+            r.state = .finished;
+            return 0;
+        }
+        return testing.io.vtable.dirRead(userdata, r, out);
+    }
+};
+
+test "a listing another moves through the caller's handle hides no commit from a writer or a reader" {
+    const listed = Listings.start();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var w: Writer = try .open(testing.allocator, listed, tmp.dir, &schema, .{ .durability = .none, .keep_commits = 1 });
+    defer w.deinit(listed);
+    const docs = [_]Doc{ .{ .id = 1, .serial = 0 }, .{ .id = 2, .serial = 1 }, .{ .id = 3, .serial = 2 } };
+    Listings.through = tmp.dir.handle;
+    defer Listings.ending = 0;
+    for (docs, 1..) |d, n| {
+        try put(&w, .integer, d, false);
+        Listings.ending = 1;
+        _ = try w.commit(listed);
+        Listings.ending = 1;
+        var r = try Reader.open(testing.allocator, listed, tmp.dir, &schema, .{});
+        defer r.deinit();
+        try snapshots.expectHolds(&r, docs[0..n]);
+        Listings.ending = 0;
+        try expectPruned(tmp.dir, .integer, 1);
+    }
+    try expect.equal(@as(u32, 0), w.prunes_failed);
+}
+
+test "a listing without the last commit removes nothing" {
+    const listed = Listings.start();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var w: Writer = try .open(testing.allocator, listed, tmp.dir, &schema, .{ .durability = .none, .keep_commits = 1 });
+    defer w.deinit(listed);
+    const docs = [_]Doc{ .{ .id = 1, .serial = 0 }, .{ .id = 2, .serial = 1 } };
+    Listings.through = null;
+    defer Listings.ending = 0;
+    try put(&w, .integer, docs[0], false);
+    Listings.ending = 1;
+    _ = try w.commit(listed);
+    try expect.equal(@as(u32, 1), w.prunes_failed);
+    try expectCommitted(tmp.dir, docs[0..1]);
+    // The next commit's removes what is left.
+    try put(&w, .integer, docs[1], false);
+    _ = try w.commit(listed);
+    try expect.equal(@as(u32, 1), w.prunes_failed);
+    try expectCommitted(tmp.dir, &docs);
+    try expectPruned(tmp.dir, .integer, 1);
+}
+
+/// The newest commit in `dir`, of integer ids, holds exactly `want`.
+fn expectCommitted(dir: std.Io.Dir, want: []const Doc) !void {
+    var r = try Reader.open(testing.allocator, io, dir, &schema, .{});
+    defer r.deinit();
+    try snapshots.expectHolds(&r, want);
 }
 
 test "a document that fills the segment being built is held once, whether the segment can be closed or not" {

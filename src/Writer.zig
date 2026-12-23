@@ -674,22 +674,38 @@ fn created(err: airlock.CreateError) MergeError {
 pub const PruneError = error{ Canceled, ReadFailed, WriteFailed, OutOfMemory };
 
 /// Removes the manifests past the last `keep_commits`, and every segment
-/// file none of the kept ones names.
+/// file none of the kept ones names. The directory is listed once, before
+/// anything is removed, and a listing the writer's last commit is not in
+/// removes nothing.
 fn prune(w: *Writer, io: Io) PruneError!void {
     const dir = w.dir.get();
     var arena: std.heap.ArenaAllocator = .init(w.gpa);
     defer arena.deinit();
     const a = arena.allocator();
     var generations: std.ArrayList(u64) = .empty;
-    var it = dir.iterate();
-    while (it.next(io) catch |err| return pruneListed(err)) |entry| {
-        if (Manifest.generationOf(entry.name)) |g| try generations.append(a, g);
+    var segment_files: std.ArrayList([]const u8) = .empty;
+    {
+        const listing = committed.listing(io, dir) catch |err| return switch (err) {
+            error.Canceled => error.Canceled,
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.ReadFailed,
+        };
+        defer listing.close(io);
+        var it = listing.iterate();
+        while (it.next(io) catch |err| return pruneListed(err)) |entry| {
+            if (Manifest.generationOf(entry.name)) |g| {
+                try generations.append(a, g);
+            } else if (files.parseName(entry.name) != null) {
+                try segment_files.append(a, try a.dupe(u8, entry.name));
+            }
+        }
     }
     // Newest first.
     const by_generation = try a.alloc(sorting.Key, generations.items.len);
     for (by_generation, generations.items) |*k, g| k.* = .{ g, 0 };
     sorting.rising(by_generation);
     for (generations.items, 0..) |*g, i| g.* = by_generation[by_generation.len - 1 - i][0];
+    if (generations.items.len == 0 or generations.items[0] != w.generation) return error.ReadFailed;
     const keep = @min(generations.items.len, w.options.keep_commits);
     // What the kept manifests name: each segment, and its deletions file.
     var named: std.AutoHashMapUnmanaged(files.Named, void) = .empty;
@@ -707,16 +723,15 @@ fn prune(w: *Writer, io: Io) PruneError!void {
     }
     var name_buffer: [Manifest.name_bytes]u8 = undefined;
     for (generations.items[keep..]) |g| try removeFile(io, dir, Manifest.name(&name_buffer, g));
-    var gone: std.ArrayList([]const u8) = .empty;
-    it = dir.iterate();
-    while (it.next(io) catch |err| return pruneListed(err)) |entry| {
-        const n = files.parseName(entry.name) orelse continue;
-        if (!named.contains(n)) try gone.append(a, try a.dupe(u8, entry.name));
+    var removed = generations.items.len > keep;
+    for (segment_files.items) |name| {
+        if (named.contains(files.parseName(name).?)) continue;
+        try removeFile(io, dir, name);
+        removed = true;
     }
-    for (gone.items) |name| try removeFile(io, dir, name);
     // The removals made durable together, at the writer's level: one sync
     // of the directory, not one per name.
-    if (generations.items.len > keep or gone.items.len > 0) {
+    if (removed) {
         _ = airlock.syncDir(io, dir, .{ .level = w.options.durability }) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             else => return error.WriteFailed,
