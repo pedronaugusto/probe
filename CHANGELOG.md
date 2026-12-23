@@ -28,6 +28,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `refresh` and `commit` that run out of memory keep every document added and deleted since the last segment closed, for the next call to close.
 - A writer and any number of readers share one directory handle: each listing of the directory reads through a handle of its own, and a writer removes no file unless its listing holds its last commit.
 - A `commit` or `mergeStep` that fails part way, a cancel among the causes, leaves the writer able to make it again: the next one takes up a commit that reached the directory, and writes over the files of one that did not. So does a writer opened after one that died.
+- A cancel that comes after a commit or a merge is made, while its new segment is reopened or old files are removed, is returned at the task's next cancelation point.
 - `add`, `delete` and `update` are done whole or not at all: one that runs out of memory holds nothing of its document and deletes nothing. A document that fills the buffer is held whether its segment can be closed at once or not; the next call closes it.
 
 ## [0.1.1] - 2026-12-20

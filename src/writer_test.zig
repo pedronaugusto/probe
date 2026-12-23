@@ -311,6 +311,8 @@ test "a commit or a merge canceled at any step leaves the same writer to commit 
             const fired = fio.fired().len > 0;
             try fio.setPlan(&.{});
             const generation = w.generation;
+            // One that came once the step was made is the task's still.
+            faulted.checkCancel() catch |err| try expect.equal(error.Canceled, err);
             // What is added and deleted since goes with the next commit too.
             try w.refresh(faulted);
             try put(&w, .integer, .{ .id = 6, .serial = 5 }, false);
@@ -331,6 +333,40 @@ test "a commit or a merge canceled at any step leaves the same writer to commit 
             }
         }
         try testing.expect(n > 5);
+    }
+}
+
+test "a cancel that comes once a commit or a merge is made is returned at the task's next cancelation point" {
+    const Late = struct { call: shakedown.IoCall, merges: bool };
+    // A new segment read back from its file, and the directory listed.
+    for ([_]Late{
+        .{ .call = .dirOpenFile, .merges = false },
+        .{ .call = .dirRead, .merges = false },
+        .{ .call = .dirOpenFile, .merges = true },
+        .{ .call = .dirRead, .merges = true },
+    }) |late| {
+        var tmp = testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        const fio = try shakedown.FaultIo.init(testing.allocator, io, .{});
+        defer fio.deinit();
+        const faulted = fio.io();
+        var w: Writer = try .open(testing.allocator, faulted, tmp.dir, &schema, .{ .durability = .none, .merge = .{ .segments_per_tier = 2, .max_merge_at_once = 2 } });
+        defer w.deinit(faulted);
+        const docs = [_]Doc{ .{ .id = 1, .serial = 0 }, .{ .id = 2, .serial = 1 }, .{ .id = 3, .serial = 2 }, .{ .id = 4, .serial = 3 } };
+        for (docs[0..3]) |d| {
+            try put(&w, .integer, d, false);
+            _ = try w.commit(faulted);
+        }
+        if (!late.merges) try put(&w, .integer, docs[3], false);
+        try fio.setPlan(&.{.{ .at = .{ .nth = .{ .call = late.call, .n = 1 } }, .fault = .cancel }});
+        try step(&w, faulted, late.merges);
+        try expect.equal(@as(u64, 4), w.generation);
+        try expect.equal(@as(usize, 1), fio.fired().len);
+        try expect.failure(error.Canceled, faulted.checkCancel());
+        try fio.setPlan(&.{});
+        if (late.merges) try put(&w, .integer, docs[3], false);
+        _ = try w.commit(faulted);
+        try expectCommitted(tmp.dir, &docs);
     }
 }
 

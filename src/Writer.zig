@@ -291,10 +291,14 @@ fn makeRoom(w: *Writer, io: Io) AddError!void {
 /// it is held whatever happens, so a failure here is not its `add`'s: the
 /// segment is closed by what comes next, or that says why not.
 fn closeFull(w: *Writer, io: Io) void {
-    w.makeRoom(io) catch |err| switch (err) {
-        error.Canceled => io.recancel(),
-        else => {},
-    };
+    w.makeRoom(io) catch |err| passOver(io, err);
+}
+
+/// Passes over `err`, met where the work asked for is done and the rest is
+/// left to a later call. A cancel is still the task's: its next cancelation
+/// point returns it.
+fn passOver(io: Io, err: (AddError || Opened.OpenError || PruneError)) void {
+    if (err == error.Canceled) io.recancel();
 }
 
 /// Holds `doc` in the segment being built.
@@ -527,15 +531,17 @@ fn landed(w: *Writer, io: Io, manifest: *const Manifest) void {
         if (!l.committed or l.held.get().from != .memory) continue;
         // One that cannot be reopened stays in memory, as committed as the
         // rest: its bytes are what its file holds.
-        const held = w.reopened(io, l.number, l.docs) catch {
+        const held = w.reopened(io, l.number, l.docs) catch |err| {
+            passOver(io, err);
             w.reopens_failed += 1;
             continue;
         };
         l.held.release();
         l.held = held;
     }
-    w.prune(io) catch {
+    w.prune(io) catch |err| {
         // What is left goes at the next commit.
+        passOver(io, err);
         w.prunes_failed += 1;
     };
 }
@@ -703,9 +709,10 @@ pub fn mergeStep(w: *Writer, io: Io, diagnostic: ?*merge.Diagnostic) MergeError!
     // Committed: the writer's state says so before anything can fail.
     w.generation = generation;
     w.unsettled = null;
-    const merged: ?Held.Handle = if (docs == 0) null else w.reopened(io, number, docs) catch blk: {
+    const merged: ?Held.Handle = if (docs == 0) null else w.reopened(io, number, docs) catch |err| blk: {
         // The sources stay, holding the same documents: the next commit
         // names them again, and the merged file goes with the next prune.
+        passOver(io, err);
         w.reopens_failed += 1;
         break :blk null;
     };
@@ -721,7 +728,8 @@ pub fn mergeStep(w: *Writer, io: Io, diagnostic: ?*merge.Diagnostic) MergeError!
     }
     w.live.shrinkRetainingCapacity(kept);
     if (merged) |held| w.live.appendAssumeCapacity(.{ .number = number, .docs = docs, .held = held, .committed = true });
-    w.prune(io) catch {
+    w.prune(io) catch |err| {
+        passOver(io, err);
         w.prunes_failed += 1;
     };
     return .{ .generation = generation, .segment = number, .sources = @intCast(chosen.len), .docs = docs };
