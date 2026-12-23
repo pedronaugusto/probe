@@ -118,7 +118,7 @@ fn referenceFold(text: []const u8, out: []u8) ![]const u8 {
     // Room for the largest expansion, eighteen code points from three bytes.
     var out_buffer: [4096]u8 = undefined;
     var w: std.Io.Writer = .fixed(&out_buffer);
-    try xenoglyph.normalize.write(.nfkc_casefold, text, &w);
+    try xenoglyph.normalize.write(&w, .nfkc_casefold, text);
     const folded = w.buffered();
     var len = @min(out.len, folded.len);
     while (len > 0 and len < folded.len and folded[len] & 0xc0 == 0x80) len -= 1;
