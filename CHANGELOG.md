@@ -36,6 +36,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A search checks for a cancel as it walks an index's terms for a prefix or a regex, not only as it reads what they match.
 - A manifest whose generation or next segment number is past the last a writer can count on from, 2^63 - 1, is `Corrupt`.
 - A term dictionary with a node that leads to no key, or that gives more keys than it says it holds, is `Corrupt`: a prefix, a regex or a merge over any bytes ends.
+- A regex's literals fold together where they compose, as the field's text does, not only a character and the marks on it: `/각/` typed as its separate letters finds `각`, and so does an Indic vowel sign typed in two parts.
 - `add`, `delete` and `update` are done whole or not at all: one that runs out of memory holds nothing of its document and deletes nothing. A document that fills the buffer is held whether its segment can be closed at once or not; the next call closes it.
 
 ## [0.1.1] - 2026-12-20

@@ -37,6 +37,7 @@ const notes = [_]Note{
     .{ .seq = .fromRaw(3), .words = "ΣΟΦΙΑ Ζεύς", .code = "B-3", .n = 3 },
     .{ .seq = .fromRaw(4), .words = "ＡＢＣ wide", .code = "x/y", .n = 4 },
     .{ .seq = .fromRaw(5), .words = "ЖУРНАЛ печать", .code = "b-5", .n = 5 },
+    .{ .seq = .fromRaw(6), .words = "\u{AC01} \u{995}\u{9CB}", .code = "c-6", .n = 6 },
 };
 
 fn opened(dir: std.Io.Dir) !*Index.Reader {
@@ -88,6 +89,10 @@ test "a text field's pattern folds as its terms do: either case, ß as ss, fullw
     try expectFinds(r, "/strasse/", &.{2});
     try expectFinds(r, "/ＡＢＣ/", &.{4});
     try expectFinds(r, "/abc/", &.{4});
+    // Decomposed, as macOS names files: Hangul, and a Bengali vowel sign.
+    try expectFinds(r, "/\u{AC01}/", &.{6});
+    try expectFinds(r, "/\u{1100}\u{1161}\u{11A8}/", &.{6});
+    try expectFinds(r, "/\u{995}\u{9C7}\u{9BE}/", &.{6});
     // A pattern matches a term whole.
     try expectFinds(r, "/col/", &.{});
     try expectFinds(r, "/.*e.*/", &.{ 1, 2, 4 });

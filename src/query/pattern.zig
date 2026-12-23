@@ -44,11 +44,15 @@ pub fn prepare(arena: Allocator, pattern: []const u8, fold: bool) error{ Invalid
     return source;
 }
 
-/// The longest run of bytes folded as one: a character and the marks on
-/// it, and no more, so a fold's buffer holds what it writes.
+/// A unit this long takes no more characters, so a fold's buffer holds what
+/// it writes.
 const unit_bytes = 32;
 
-/// `pattern` with each literal character, and the combining marks after
+/// What a unit folds to at most: 18 code points of 4 bytes for each it
+/// reads.
+const fold_bytes = unit_bytes * 18 * 4;
+
+/// `pattern` with each literal character, and what composes with it after
 /// it, written as the regex of its NFKC_Casefold; escapes, classes, group
 /// heads and counted repetitions are copied as they are.
 pub fn folded(arena: Allocator, pattern: []const u8) Allocator.Error![]const u8 {
@@ -118,26 +122,18 @@ fn headEnd(pattern: []const u8, at: usize) usize {
     return close + 1;
 }
 
-/// The literal character at `at` and the marks after it, as the regex of
-/// their fold: a single character as itself, anything else (several, or
-/// none) as a group, every ASCII byte that is not a letter or a digit
-/// escaped. Returns where the unit ends.
+/// The unit at `at`, as the regex of its fold: a single character as
+/// itself, anything else (several, or none) as a group, every ASCII byte
+/// that is not a letter or a digit escaped. Returns where the unit ends.
 fn foldUnit(arena: Allocator, out: *std.ArrayList(u8), pattern: []const u8, at: usize) Allocator.Error!usize {
-    var end = nextCodePoint(pattern, at);
-    // An ill-formed byte reads as U+FFFD, of class 0, and ends the unit.
-    while (end < pattern.len and end - at < unit_bytes) {
-        const d = xenoglyph.utf8.decode(pattern[end..]);
-        if (xenoglyph.normalize.combiningClass(d.code_point) == 0) break;
-        end += d.len;
-    }
+    const end = unitEnd(pattern, at);
     const unit = pattern[at..end];
     // Bytes that are not UTF-8 are the compiler's to refuse.
     if (!std.unicode.utf8ValidateSlice(unit)) {
         try out.appendSlice(arena, unit);
         return end;
     }
-    // A fold writes at most 18 code points of 4 bytes for each it reads.
-    var buffer: [unit_bytes * 18 * 4]u8 = undefined;
+    var buffer: [fold_bytes]u8 = undefined;
     const fold = words.fold(unit, &buffer);
     const one = fold.len > 0 and (std.unicode.utf8ByteSequenceLength(fold[0]) catch fold.len) == fold.len;
     if (!one) try out.appendSlice(arena, "(?:");
@@ -147,6 +143,42 @@ fn foldUnit(arena: Allocator, out: *std.ArrayList(u8), pattern: []const u8, at: 
     }
     if (!one) try out.append(arena, ')');
     return end;
+}
+
+/// Where the unit at `at` ends: the literal character there and those after
+/// it that fold together with it, the marks on it and each character that
+/// composes with what comes before it, as a Hangul vowel does with its
+/// consonant. A character that folds to nothing is passed over where one of
+/// those follows it, and is a unit of its own where none does.
+fn unitEnd(pattern: []const u8, at: usize) usize {
+    var end = nextCodePoint(pattern, at);
+    var next = end;
+    while (next < pattern.len and next - at < unit_bytes) {
+        // An ill-formed byte reads as U+FFFD, which composes with nothing.
+        const d = xenoglyph.utf8.decode(pattern[next..]);
+        next += d.len;
+        if (xenoglyph.normalize.combiningClass(d.code_point) == 0) {
+            var buffer: [18]u21 = undefined;
+            const parts = xenoglyph.normalize.decompose(d.code_point, .nfkc_casefold, &buffer);
+            if (parts.len == 0) continue;
+            if (xenoglyph.normalize.combiningClass(parts[0]) == 0 and !composes(pattern[at..end], parts[0])) break;
+        }
+        end = next;
+    }
+    return end;
+}
+
+/// Whether `next` composes with the last character `unit` folds to.
+fn composes(unit: []const u8, next: u21) bool {
+    var buffer: [fold_bytes]u8 = undefined;
+    const fold = words.fold(unit, &buffer);
+    var last = fold.len;
+    while (last > 0) {
+        last -= 1;
+        if (fold[last] & 0xC0 == 0x80) continue;
+        return xenoglyph.normalize.compose(xenoglyph.utf8.decode(fold[last..]).code_point, next) != null;
+    }
+    return false;
 }
 
 /// Where the code point at `at` ends; an ill-formed subpart, after it.
@@ -165,6 +197,13 @@ test "a pattern's literals fold as a text field's terms do, and its syntax stays
         .{ "e\u{301}cole", "école" },
         .{ "\\W[ÀÉ]\\p{Lu}(?i:Σ){2,3}", "\\W[ÀÉ]\\p{Lu}(?i:σ){2,3}" },
         .{ "a\u{AD}+", "a(?:)+" },
+        .{ "e\u{AD}\u{301}+", "\u{E9}+" },
+        // Characters of combining class 0 that compose: a Hangul vowel and
+        // the consonant after it, a Bengali vowel sign.
+        .{ "\u{1100}\u{1161}\u{11A8}+", "\u{AC01}+" },
+        .{ "\u{AC00}\u{11A8}\u{1100}\u{1161}", "\u{AC01}\u{AC00}" },
+        .{ "\u{FFA1}\u{FFC2}", "\u{AC00}" },
+        .{ "\u{995}\u{9C7}\u{9BE}", "\u{995}\u{9CB}" },
         .{ "x\u{A0}y", "x\\ y" },
         .{ "\\xC9\\x{C9}", "\\xC9\\x{C9}" },
     };
