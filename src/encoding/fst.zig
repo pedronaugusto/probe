@@ -14,7 +14,10 @@
 //! has one, its transitions' count, their labels in strictly rising order,
 //! then each transition's output and how far back its target lies, all
 //! counts and outputs as LEB128 varints. A target lies strictly before its
-//! node, so every walk over any bytes ends: what is read is checked as it is
+//! node, and below the root a node ends a key or leads on to one, so every
+//! path down comes to a key; a walk gives and passes over no more keys than
+//! the FST says it holds. So a walk over any bytes ends, in at most the
+//! longest key's steps for each of those: what is read is checked as it is
 //! read, and bytes that break a rule are `error.Corrupt`.
 //!
 //! This file is internal. `probe.zig` is the package.
@@ -220,6 +223,8 @@ pub const Fst = struct {
         const final_out = if (final) try varint.read(f.nodes, &at) else 0;
         const count = try varint.read(f.nodes, &at);
         if (count > max_transitions or count > f.nodes.len - at) return error.Corrupt;
+        // Only the root of an FST of no keys leads to none.
+        if (!final and count == 0 and address != f.root) return error.Corrupt;
         const labels = f.nodes[at..][0..@intCast(count)];
         var i: usize = 1;
         while (i < labels.len) : (i += 1) if (labels[i - 1] >= labels[i]) return error.Corrupt;
@@ -243,7 +248,7 @@ pub const Fst = struct {
     /// that. A key longer is `error.KeyTooLong`.
     pub fn walk(f: Fst, prefix: []const u8, key: []u8, frames: []Frame) Error!Walk {
         aegis.assert.invariant(frames.len == key.len + 1, "a walk's frames are one per byte of its longest key, and one");
-        var w: Walk = .{ .fst = f, .key = key, .frames = frames, .depth = 0, .len = 0 };
+        var w: Walk = .{ .fst = f, .key = key, .frames = frames, .depth = 0, .len = 0, .left = f.keys };
         if (prefix.len > key.len) return w;
         var address = f.root;
         var out: u64 = 0;
@@ -274,6 +279,10 @@ pub const Fst = struct {
         depth: usize,
         /// The key's length at the top frame.
         len: usize,
+        /// How many keys the walk may still come to: the FST's, less those
+        /// given, and one for each branch passed over, which holds a key at
+        /// least.
+        left: u64,
 
         pub const Entry = struct { key: []const u8, value: u64 };
 
@@ -298,6 +307,12 @@ pub const Fst = struct {
             }
         };
 
+        /// Counts a key come to, one the FST says it holds.
+        fn count(w: *Walk) Error!void {
+            if (w.left == 0) return error.Corrupt;
+            w.left -= 1;
+        }
+
         /// The next key `visitor` leads to. Before the walk takes a byte it
         /// asks `visitor.descend(key)`, `key` the bytes to that byte and the
         /// byte itself; false passes over every key below it, where the
@@ -309,7 +324,10 @@ pub const Fst = struct {
                 const node = try w.fst.nodeAt(top.address);
                 if (!top.final_done) {
                     top.final_done = true;
-                    if (node.final) return .{ .key = w.key[0..w.len], .value = std.math.add(u64, top.out, node.final_out) catch return error.Corrupt };
+                    if (node.final) {
+                        try w.count();
+                        return .{ .key = w.key[0..w.len], .value = std.math.add(u64, top.out, node.final_out) catch return error.Corrupt };
+                    }
                 }
                 if (top.next < node.labels.len) {
                     const label = node.labels[top.next];
@@ -317,7 +335,10 @@ pub const Fst = struct {
                     top.next += 1;
                     if (w.len == w.key.len) return error.KeyTooLong;
                     w.key[w.len] = label;
-                    if (!try visitor.descend(w.key[0 .. w.len + 1])) continue;
+                    if (!try visitor.descend(w.key[0 .. w.len + 1])) {
+                        try w.count();
+                        continue;
+                    }
                     const child = try w.fst.nodeAt(t.target);
                     w.len += 1;
                     w.frames[w.depth] = .{ .address = t.target, .next = 0, .at = child.pairs, .out = std.math.add(u64, top.out, t.out) catch return error.Corrupt, .final_done = false };

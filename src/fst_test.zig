@@ -146,6 +146,64 @@ test "a walk past its key buffer says so" {
     try expect.failure(error.KeyTooLong, walk.next());
 }
 
+/// An FST of `levels` nodes above `leaf`, a node's bytes, each node with two
+/// transitions, both to the one below: two to the `levels` paths in a few
+/// bytes, said to hold `keys` keys.
+fn doubled(buffer: *[256]u8, leaf: []const u8, levels: usize, keys: u64) ![]const u8 {
+    var out: std.Io.Writer = .fixed(buffer);
+    try out.writeAll(leaf);
+    var root: usize = 0;
+    for (0..levels) |_| {
+        const address = out.end;
+        const back: u8 = @intCast(address - root);
+        try out.writeAll(&.{ 0, 2, 'a', 'b', 0, back, 0, back });
+        root = address;
+    }
+    try out.writeInt(u64, root, .little);
+    try out.writeInt(u64, keys, .little);
+    return out.buffered();
+}
+
+test "a node below the root that no key passes is refused" {
+    var buffer: [256]u8 = undefined;
+    // Not final, and leading nowhere.
+    const f = try fst.Fst.parse(try doubled(&buffer, &.{ 0, 0 }, 12, 1));
+    try expect.failure(error.Corrupt, f.get("abababababab"));
+    var key: [12]u8 = undefined;
+    var frames: [13]fst.Fst.Frame = undefined;
+    var walk = try f.walk("", &key, &frames);
+    try expect.failure(error.Corrupt, walk.next());
+    try expect.failure(error.Corrupt, f.walk("abababababab", &key, &frames));
+}
+
+/// Passes over every key of three bytes, at its last.
+const Short = struct {
+    pub const Error = error{};
+    pub fn descend(_: Short, key: []const u8) error{}!bool {
+        return key.len < 3;
+    }
+};
+
+test "a walk gives and passes over no more keys than the FST says it holds" {
+    var buffer: [256]u8 = undefined;
+    // Final, its output 0.
+    const leaf = [_]u8{ 1, 0, 0 };
+    var key: [3]u8 = undefined;
+    var frames: [4]fst.Fst.Frame = undefined;
+    const whole = try fst.Fst.parse(try doubled(&buffer, &leaf, 3, 8));
+    var walk = try whole.walk("", &key, &frames);
+    for (0..8) |_| try testing.expect(try walk.next() != null);
+    try expect.equal(@as(?fst.Fst.Walk.Entry, null), try walk.next());
+    walk = try whole.walk("", &key, &frames);
+    try expect.equal(@as(?fst.Fst.Walk.Entry, null), try walk.nextWith(Short{}));
+    const short = try fst.Fst.parse(try doubled(&buffer, &leaf, 3, 5));
+    walk = try short.walk("", &key, &frames);
+    for (0..5) |_| try testing.expect(try walk.next() != null);
+    try expect.failure(error.Corrupt, walk.next());
+    walk = try short.walk("", &key, &frames);
+    try expect.failure(error.Corrupt, walk.nextWith(Short{}));
+}
+
 /// Any bytes, or a good FST with some bytes changed: refused, or every
 /// read and walk ends within its bounds.
 fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {

@@ -159,10 +159,11 @@ probe's.
 
 Every file read is untrusted: headers, FST nodes, block lengths, bit widths, doc ids and positions are
 checked as they are read, and a length a segment holds is bounded by the bytes after it; a violation is
-`Corrupt`, naming the file. The FST walk is iterative. A `Hit` carries its `SegmentRef`, checked before
-any read, so a doc id of one segment or snapshot never indexes another's. External ids are
-`aegis.id.Id(Doc, u64)`, or `[]const u8` where the id field is one; a text's offsets are checked to rise
-inside their section when it is opened. A document past `Limits.document_bytes`, or a text id past
+`Corrupt`, naming the file. The FST walk is iterative, every path in it comes to a key, and it comes to
+no more keys than the FST says it holds, which its segment bounds. A `Hit` carries its `SegmentRef`,
+checked before any read, so a doc id of one segment or snapshot never indexes another's. External ids
+are `aegis.id.Id(Doc, u64)`, or `[]const u8` where the id field is one; a text's offsets are checked to
+rise inside their section when it is opened. A document past `Limits.document_bytes`, or a text id past
 `Limits.id_bytes`, is `FieldTooLong` before analysis. The parser bounds a query's clauses, each term of
 a phrase one, and its depth, and a search bounds the terms a prefix or a regex expands to.
 
