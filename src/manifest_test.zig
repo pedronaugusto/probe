@@ -23,7 +23,7 @@ fn expectedOf(m: Manifest) Manifest.Expected {
 
 /// A manifest that keeps every rule, its segments in `buffer`.
 fn manifestOf(s: *shakedown.Source, buffer: []Manifest.Segment) Manifest {
-    const generation = if (gen.boolean(s)) gen.intRange(s, u64, 0, std.math.maxInt(u64) - 1) else gen.intRange(s, u64, 0, 9);
+    const generation = if (gen.boolean(s)) gen.intRange(s, u64, 0, Manifest.last_number) else gen.intRange(s, u64, 0, 9);
     const count = gen.intRange(s, usize, 0, buffer.len);
     var number: u64 = gen.intRange(s, u64, 0, 3);
     for (buffer[0..count]) |*segment| {
@@ -148,11 +148,12 @@ fn breaks(_: void, case: *shakedown.Case) anyerror!void {
             break :blk error.Corrupt;
         },
         .last => blk: {
-            // Nothing comes after either.
+            // Too near the end of a u64 for a writer to count on from.
+            const past = gen.intRange(s, u64, Manifest.last_number + 1, std.math.maxInt(u64));
             if (gen.boolean(s)) {
-                m.generation = std.math.maxInt(u64);
-                expected.generation = m.generation;
-            } else m.next_segment = std.math.maxInt(u64);
+                m.generation = past;
+                expected.generation = past;
+            } else m.next_segment = past;
             break :blk error.Corrupt;
         },
         .empty => blk: {

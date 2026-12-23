@@ -633,8 +633,8 @@ pub const MergeReport = struct {
 /// manifest that names it in their place and the rest of the last commit as
 /// it was, in one batch, the segment before a fence. What the writer holds
 /// and has not committed stays for the next commit. A merge that fails
-/// leaves the index holding what it held; a source whose bytes are not what its table
-/// says is `Corrupt`, `diagnostic` told which.
+/// leaves the index holding what it held; a source whose bytes are not what
+/// its table says is `Corrupt`, `diagnostic` told which.
 pub fn mergeStep(w: *Writer, io: Io, diagnostic: ?*merge.Diagnostic) MergeError!?MergeReport {
     try w.settle(io);
     var arena: std.heap.ArenaAllocator = .init(w.gpa);

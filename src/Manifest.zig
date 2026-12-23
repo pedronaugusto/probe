@@ -32,6 +32,11 @@ const Manifest = @This();
 /// The format this build writes, and the only one it reads.
 pub const current_format: u16 = 2;
 
+/// The last generation, and the last next segment number, a manifest holds:
+/// half of what a `u64` counts to, so a writer that counts on from either
+/// never comes to the end.
+pub const last_number: u64 = std.math.maxInt(u63);
+
 format: u16 = current_format,
 /// The commit's generation: each commit's is one past the one before.
 generation: u64,
@@ -193,8 +198,7 @@ fn read(c: Context, bytes: []const u8) ParseError!Manifest {
         else => return error.Corrupt,
     };
     if (m.generation != c.expected.generation) return error.Corrupt;
-    // A writer counts on from both.
-    if (m.generation == std.math.maxInt(u64) or m.next_segment == std.math.maxInt(u64)) return error.Corrupt;
+    if (m.generation > last_number or m.next_segment > last_number) return error.Corrupt;
     if (m.id != c.expected.id) {
         if (c.expected.mismatch) |out| out.what = .{ .id = .{ .recorded = m.id, .asked = c.expected.id } };
         return error.SchemaMismatch;
