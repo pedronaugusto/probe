@@ -277,6 +277,7 @@ pub fn reader(w: *const Writer) Allocator.Error!Reader {
         .schema = w.schema,
         .options = .{ .id = w.options.id, .term_bytes = w.options.term_bytes, .document_bytes = w.options.document_bytes },
         .generation = w.generation,
+        .serial = Reader.takeSerial(),
         .segments = segments,
     };
 }

@@ -92,10 +92,27 @@ options: Options,
 /// The commit the snapshot is of, 0 before the first. A writer's snapshot
 /// holds what it closed since that commit too.
 generation: u64,
+/// 0 for a snapshot of a commit, which its generation tells from any other.
+/// A writer's holds what no generation tells, so each has a number of its
+/// own in the process.
+serial: u64 = 0,
 segments: []Segment,
 /// How many times the newest manifest was read again before this one
 /// opened whole: a manifest whose files a writer removed meanwhile.
 retried: u8 = 0,
+
+/// The number of a writer's snapshot, as the atomic cell holds it.
+const Serial = enum(u64) { _ };
+
+/// Each snapshot a writer gives takes the next.
+var next_serial: aegis.Atomic(Serial) = .init(@fromBackingInt(1));
+
+/// A `serial` no other snapshot of the process has.
+pub fn takeSerial() u64 {
+    var seen = next_serial.load(.monotonic);
+    while (next_serial.cmpxchgWeak(seen, @fromBackingInt(@backingInt(seen) + 1), .monotonic, .monotonic)) |now| seen = now;
+    return @backingInt(seen);
+}
 
 /// A snapshot of the newest commit of the index in `dir`, which the caller
 /// keeps open, of documents of `schema`.

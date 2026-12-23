@@ -36,10 +36,13 @@ pub const OpenDiagnostics = struct {
 };
 
 /// Which segment of which snapshot a hit is of: the snapshot's commit, the
-/// segment's place in it and its number. A hit is read only by the
-/// snapshot it came from (`StaleHit` otherwise).
+/// number that tells a writer's snapshot from any other of the process (0
+/// for a commit's own), the segment's place in it and its number. A hit is
+/// read only by the snapshot it came from, or another of the same commit
+/// (`StaleHit` otherwise).
 pub const SegmentRef = struct {
     generation: u64,
+    snapshot: u64,
     index: u32,
     number: u64,
 };
@@ -249,7 +252,7 @@ pub fn Index(comptime Doc: type) type {
         };
 
         /// Where a page of hits ended, so the next goes on from it: valid
-        /// only on the snapshot that gave it.
+        /// only on the snapshot that gave it, or another of the same commit.
         pub const Cursor = struct {
             segment: SegmentRef,
             last: query.exec.Hit,
@@ -409,12 +412,13 @@ pub fn Index(comptime Doc: type) type {
             }
 
             fn refOf(r: *const Reader, index: u32) SegmentRef {
-                return .{ .generation = r.inner.generation, .index = index, .number = r.inner.segments[index].number() };
+                return .{ .generation = r.inner.generation, .snapshot = r.inner.serial, .index = index, .number = r.inner.segments[index].number() };
             }
 
             /// `StaleHit` unless `ref` is of this snapshot.
             fn check(r: *const Reader, ref: SegmentRef) error{StaleHit}!void {
-                if (ref.generation != r.inner.generation or ref.index >= r.inner.segments.len) return error.StaleHit;
+                if (ref.generation != r.inner.generation or ref.snapshot != r.inner.serial) return error.StaleHit;
+                if (ref.index >= r.inner.segments.len) return error.StaleHit;
                 if (r.inner.segments[ref.index].number() != ref.number) return error.StaleHit;
             }
         };

@@ -121,8 +121,9 @@ platform's. Equal scores order by place in the snapshot (segment, then doc id), 
 deterministic list and a `Cursor` resumes it exactly.
 
 **Totals and pages.** `count_up_to` (1000) matches are counted exactly, past them the total is
-`at_least`. `after` resumes from a `Cursor`; a cursor or hit of another snapshot is `StaleHit`, told by its
-`SegmentRef`. `stored` returns `Index(Doc).Stored`, generated from `Doc`'s stored fields alone.
+`at_least`. `after` resumes from a `Cursor`; a cursor or hit of another commit, or of another snapshot
+of a writer, is `StaleHit`, told by its `SegmentRef`. `stored` returns `Index(Doc).Stored`, generated from
+`Doc`'s stored fields alone.
 
 **The query language.** Clauses side by side all match (`AND` says the same), `OR` binds looser, `NOT x`
 or `-x` excludes, parentheses group. A word with no field searches the default fields, each through its

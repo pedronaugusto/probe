@@ -211,6 +211,71 @@ test "a hit is read only by the snapshot it came from" {
     _ = try old.stored(io, hits.hits[0], arena.allocator());
 }
 
+test "a hit or a cursor of one snapshot of a writer is stale on every other" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var q = try parsed("merge");
+    defer q.deinit();
+    const closed = closed: {
+        const w = try filled(tmp.dir);
+        defer w.deinit(io);
+        try w.add(io, entry(6, 30, "INFO", "merge merge"));
+        try w.refresh(io);
+        const first = try w.reader();
+        errdefer first.deinit();
+        var page = try first.search(io, &q, .{ .top = .literal(1) });
+        defer page.deinit();
+        const after = page.next.?;
+        // A refresh moves the scores the page was cut by.
+        try w.add(io, entry(7, 40, "INFO", "merge"));
+        try w.refresh(io);
+        const second = try w.reader();
+        defer second.deinit();
+        try expect.failure(error.StaleHit, second.search(io, &q, .{ .top = .literal(1), .after = after }));
+        try expect.failure(error.StaleHit, second.stored(io, page.hits[0], arena.allocator()));
+        var next = try first.search(io, &q, .{ .top = .literal(1), .after = after });
+        defer next.deinit();
+        try expect.equal(@as(usize, 1), next.hits.len);
+        break :closed first;
+    };
+    defer closed.deinit();
+    // The next writer gives its first segment the number of the one the
+    // last writer closed without committing.
+    const w = try Index.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none });
+    defer w.deinit(io);
+    try w.add(io, entry(8, 50, "ERR", "merge merge"));
+    try w.refresh(io);
+    const r = try w.reader();
+    defer r.deinit();
+    var all = try closed.search(io, &q, .{});
+    defer all.deinit();
+    for (all.hits) |h| {
+        try expect.failure(error.StaleHit, r.stored(io, h, arena.allocator()));
+        _ = try closed.stored(io, h, arena.allocator());
+    }
+}
+
+test "a cursor of a commit goes on in another snapshot of it" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const w = try filled(tmp.dir);
+    defer w.deinit(io);
+    var q = try parsed("level:ERR");
+    defer q.deinit();
+    const sort: Index.Sort = .{ .field = .{ .by = .at } };
+    var after: ?Index.Cursor = null;
+    for ([_]u64{ 2, 3, 5 }) |seq| {
+        const r = try Index.openReader(testing.allocator, io, tmp.dir, .{});
+        defer r.deinit();
+        var page = try r.search(io, &q, .{ .top = .literal(1), .sort = sort, .after = after });
+        defer page.deinit();
+        try expect.equal(seq, page.hits[0].id.raw());
+        after = page.next;
+    }
+}
+
 /// The hits of `text` in `r`, their ids rising, are of the documents `want`,
 /// each with its stored fields.
 fn expectFound(r: *const Index.Reader, text: []const u8, want: []const Entry) !void {
