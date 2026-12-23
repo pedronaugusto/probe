@@ -40,6 +40,21 @@ pub const Error = source_mod.Error;
 /// A block is closed once it holds this much.
 pub const block_bytes = 16 * 1024;
 
+/// The most text a document may hold, whatever its limits say: a block is
+/// what LZ4 takes as one, 2 GiB, and a document's values are in one block.
+pub const max_document_bytes = 2 * 1024 * 1024 * 1024 - 1024 * 1024;
+
+/// The most a block decodes to in a store of documents of `schema` that
+/// hold at most `document_bytes` of text each: a block still short of
+/// `block_bytes` and the document that closes it, each of its values with
+/// the varint of its length, or as one.
+pub fn maxBlock(schema: []const Schema.Field, document_bytes: u32) u32 {
+    var values: u64 = 0;
+    for (schema) |f| values += @intFromBool(f.stored);
+    const most = (block_bytes - 1) + @as(u64, @min(document_bytes, max_document_bytes)) + values * varint.max_bytes;
+    return @intCast(@min(most, std.math.maxInt(u32)));
+}
+
 const entry_bytes = 20;
 
 /// A stored value.

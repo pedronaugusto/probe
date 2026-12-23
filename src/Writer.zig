@@ -73,8 +73,9 @@ pub const Options = struct {
     buffer_bytes: usize = 64 * 1024 * 1024,
     /// The commits whose files stay for other processes' readers.
     keep_commits: u8 = 2,
-    /// The most a stored block decodes to.
-    max_block: u32 = 16 * 1024 * 1024 + segment.store.block_bytes,
+    /// The most text a document holds, which its caller keeps to: what a
+    /// stored block may decode to follows from it.
+    document_bytes: u32 = 16 * 1024 * 1024,
     /// Told what differs when the index is `SchemaMismatch`.
     mismatch: ?*Manifest.Mismatch = null,
     /// Told the file an open failed on.
@@ -188,6 +189,7 @@ pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, o
         .next_segment = 0,
     };
     errdefer w.dropSegments();
+    const max_block = w.maxBlock();
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const asked: committed.Asked = .{ .id = options.id, .fields = schema, .term_bytes = options.term_bytes, .mismatch = options.mismatch };
@@ -201,7 +203,7 @@ pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, o
         try w.live.ensureTotalCapacity(gpa, m.segments.len);
         for (m.segments) |entry| {
             var held: Held.Handle = held: {
-                var opened = Opened.open(gpa, io, dir, schema, options.id, entry, options.max_block) catch |err| {
+                var opened = Opened.open(gpa, io, dir, schema, options.id, entry, max_block) catch |err| {
                     committed.Failed.segmentOf(options.failed, entry);
                     return err;
                 };
@@ -225,6 +227,11 @@ pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, o
     }
     w.lock = lock.move();
     return w;
+}
+
+/// The most a stored block of the index decodes to.
+fn maxBlock(w: *const Writer) u32 {
+    return segment.store.maxBlock(w.schema, w.options.document_bytes);
 }
 
 /// Closes the writer and lets its lock go; what is not committed is
@@ -268,7 +275,7 @@ pub fn reader(w: *const Writer) Allocator.Error!Reader {
         .gpa = w.gpa,
         .dir = w.dir,
         .schema = w.schema,
-        .options = .{ .id = w.options.id, .term_bytes = w.options.term_bytes, .max_block = w.options.max_block },
+        .options = .{ .id = w.options.id, .term_bytes = w.options.term_bytes, .document_bytes = w.options.document_bytes },
         .generation = w.generation,
         .segments = segments,
     };
@@ -381,7 +388,7 @@ pub fn refresh(w: *Writer, io: Io) AddError!void {
         // The bytes were written here a moment ago: a refusal is a bug.
         const e: files.Expected = .{ .kind = .segment, .segment = number };
         const sections = e.checkSegment(.init(out.items)) catch aegis.assert.never("a segment just built reads back");
-        var seg = read.Segment.parse(w.gpa, io, read.inMemory(sections), w.schema, w.options.max_block) catch |err| switch (err) {
+        var seg = read.Segment.parse(w.gpa, io, read.inMemory(sections), w.schema, w.maxBlock()) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => aegis.assert.never("a segment just built reads back"),
         };
@@ -549,7 +556,7 @@ fn landed(w: *Writer, io: Io, manifest: *const Manifest) void {
 /// Segment `number`, of `docs` documents, held from its committed file.
 fn reopened(w: *const Writer, io: Io, number: u64, docs: u32) Opened.OpenError!Held.Handle {
     const entry: Manifest.Segment = .{ .number = number, .docs = docs };
-    var opened = try Opened.open(w.gpa, io, w.dir.get(), w.schema, w.options.id, entry, w.options.max_block);
+    var opened = try Opened.open(w.gpa, io, w.dir.get(), w.schema, w.options.id, entry, w.maxBlock());
     errdefer opened.deinit(w.gpa, io);
     return .create(w.gpa, .{ .gpa = w.gpa, .io = io, .number = number, .docs = docs, .from = .{ .file = opened } });
 }

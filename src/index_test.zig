@@ -3,11 +3,13 @@
 //! and paged, totals counted to a threshold, stored fields read back typed,
 //! a hit of another snapshot refused, a document that ran out of memory left
 //! out whole, an index that will not open saying why and where, documents
-//! named by a text, and an aegis instant as a numeric field.
+//! named by a text, stored fields as long as the limits allow, and an aegis
+//! instant as a numeric field.
 const std = @import("std");
 const aegis = @import("aegis");
 const probe = @import("probe.zig");
 const IdKind = @import("ids.zig").Kind;
+const segment = @import("segment.zig");
 
 const testing = std.testing;
 const expect = @import("shakedown").expect;
@@ -349,6 +351,52 @@ test "a document whose text passes the limit is refused before it is analyzed" {
     defer w.deinit(io);
     try expect.failure(error.FieldTooLong, w.add(io, entry(1, 0, "ERR", "too long a message")));
     try w.add(io, entry(2, 0, "ERR", "short"));
+}
+
+const Blob = struct {
+    seq: u64,
+    body: []const u8,
+    n: u64 = 0,
+    pub const probe = .{ .id = .seq, .fields = .{ .body = .{ .keyword = .{ .stored = true } }, .n = .{ .numeric = .{ .stored = true } } } };
+};
+
+/// Commits `blobs`, one after another in one segment, under `limits`, and
+/// reads each back.
+fn expectStored(limits: probe.Limits, blobs: []const Blob) !void {
+    const Blobs = probe.Index(Blob);
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const w = try Blobs.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none, .limits = limits });
+    defer w.deinit(io);
+    for (blobs) |b| try w.add(io, b);
+    _ = try w.commit(io);
+    const r = try Blobs.openReader(testing.allocator, io, tmp.dir, .{ .limits = limits });
+    defer r.deinit();
+    var q = try Blobs.Query.parse(testing.allocator, "*", .{});
+    defer q.deinit();
+    var hits = try r.search(io, &q, .{});
+    defer hits.deinit();
+    try expect.equal(blobs.len, hits.hits.len);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for (blobs, hits.hits) |b, h| {
+        try expect.equal(b.seq, h.id.raw());
+        const s = try r.stored(io, h, arena.allocator());
+        try testing.expect(std.mem.eql(u8, b.body, s.body));
+        try expect.equal(b.n, s.n);
+    }
+}
+
+test "a stored document as long as the limits allow is read back" {
+    const mib = 1024 * 1024;
+    const body = try testing.allocator.alloc(u8, 17 * mib);
+    defer testing.allocator.free(body);
+    for (body, 0..) |*b, i| b.* = @truncate(i *% 31 +% (i >> 9));
+    try expectStored(.{ .document_bytes = 32 * mib }, &.{.{ .seq = 1, .body = body }});
+    // The longest by default, its varints the longest too, in a block one
+    // byte short of closed.
+    const first = segment.store.block_bytes - 1 - 3;
+    try expectStored(.{}, &.{ .{ .seq = 1, .body = body[0..first] }, .{ .seq = 2, .body = body[0 .. 16 * mib], .n = std.math.maxInt(u64) } });
 }
 
 const Note = struct {

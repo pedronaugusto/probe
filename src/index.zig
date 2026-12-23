@@ -122,6 +122,7 @@ pub fn Index(comptime Doc: type) type {
                 .inner = try .open(gpa, io, dir, fields, .{
                     .id = S.id_kind,
                     .term_bytes = options.limits.term_bytes,
+                    .document_bytes = options.limits.document_bytes,
                     .durability = options.durability,
                     .buffer_bytes = options.buffer.raw(),
                     .keep_commits = options.keep_commits.raw(),
@@ -139,6 +140,7 @@ pub fn Index(comptime Doc: type) type {
             const inner = try InnerReader.open(gpa, io, dir, fields, .{
                 .id = S.id_kind,
                 .term_bytes = options.limits.term_bytes,
+                .document_bytes = options.limits.document_bytes,
                 .retries = options.retries,
                 .mismatch = if (d) |x| &x.mismatch else null,
                 .failed = if (d) |x| &x.failed else null,
@@ -220,7 +222,7 @@ pub fn Index(comptime Doc: type) type {
                     };
                     if (f.kind != .numeric) text += value.len;
                 }
-                if (text > w.limits.document_bytes) return error.FieldTooLong;
+                if (text > @min(w.limits.document_bytes, segment.store.max_document_bytes)) return error.FieldTooLong;
                 switch (keyOf(@field(doc.*, id_name))) {
                     .integer => {},
                     .text => |id| if (id.len > w.limits.id_bytes) return error.FieldTooLong,

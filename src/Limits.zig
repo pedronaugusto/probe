@@ -5,7 +5,9 @@
 //! This file is internal. `probe.zig` is the package.
 
 /// The most bytes of text one document's fields hold together
-/// (`error.FieldTooLong` past it, before it is analyzed).
+/// (`error.FieldTooLong` past it, before it is analyzed), and never 2 GiB.
+/// An index is opened with at least what its writers had: stored fields that
+/// pass it are `error.Corrupt`.
 document_bytes: u32 = 16 * 1024 * 1024,
 /// The longest text id (`error.FieldTooLong` past it). A path is at most
 /// 4096 bytes on Linux.

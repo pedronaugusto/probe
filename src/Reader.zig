@@ -33,8 +33,9 @@ pub const Options = struct {
     id: IdKind = .integer,
     /// The longest term the index holds, in bytes.
     term_bytes: u16 = 255,
-    /// The most a stored block decodes to.
-    max_block: u32 = 16 * 1024 * 1024 + segment.store.block_bytes,
+    /// The most text a document of the index holds: what a stored block may
+    /// decode to follows from it.
+    document_bytes: u32 = 16 * 1024 * 1024,
     /// How many times a manifest whose files are gone is read again.
     retries: u8 = 8,
     /// Told what differs when the index is `SchemaMismatch`.
@@ -172,7 +173,7 @@ fn segmentOf(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, 
         if (p.number() == entry.number and p.held.get().from == .file) break p;
     } else null;
     var held: Held.Handle = if (before) |p| p.held.retain() else held: {
-        var o = Opened.open(gpa, io, dir, schema, options.id, entry, options.max_block) catch |err| {
+        var o = Opened.open(gpa, io, dir, schema, options.id, entry, segment.store.maxBlock(schema, options.document_bytes)) catch |err| {
             committed.Failed.segmentOf(options.failed, entry);
             return found(err);
         };
