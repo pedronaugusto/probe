@@ -11,8 +11,9 @@
 //! What is read is checked: the format this build reads (`VersionTooOld`
 //! or `VersionTooNew` otherwise), the generation the name says, the ids'
 //! kind, the fields and the term length the index is opened with
-//! (`SchemaMismatch` otherwise), segment numbers rising and below the next
-//! one to be given, each segment holding a document, and deletions each
+//! (`SchemaMismatch` otherwise), a generation and a next segment number
+//! that a writer can count on from, segment numbers rising and below the
+//! next one to be given, each segment holding a document, and deletions each
 //! counting at least one document and fewer than the segment's, of a
 //! generation no later than the manifest's. Bytes that break a rule are
 //! `error.Corrupt`. A segment's files carry their own checksums; the
@@ -192,6 +193,8 @@ fn read(c: Context, bytes: []const u8) ParseError!Manifest {
         else => return error.Corrupt,
     };
     if (m.generation != c.expected.generation) return error.Corrupt;
+    // A writer counts on from both.
+    if (m.generation == std.math.maxInt(u64) or m.next_segment == std.math.maxInt(u64)) return error.Corrupt;
     if (m.id != c.expected.id) {
         if (c.expected.mismatch) |out| out.what = .{ .id = .{ .recorded = m.id, .asked = c.expected.id } };
         return error.SchemaMismatch;

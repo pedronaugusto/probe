@@ -23,7 +23,7 @@ fn expectedOf(m: Manifest) Manifest.Expected {
 
 /// A manifest that keeps every rule, its segments in `buffer`.
 fn manifestOf(s: *shakedown.Source, buffer: []Manifest.Segment) Manifest {
-    const generation = if (gen.boolean(s)) gen.int(s, u64) else gen.intRange(s, u64, 0, 9);
+    const generation = if (gen.boolean(s)) gen.intRange(s, u64, 0, std.math.maxInt(u64) - 1) else gen.intRange(s, u64, 0, 9);
     const count = gen.intRange(s, usize, 0, buffer.len);
     var number: u64 = gen.intRange(s, u64, 0, 3);
     for (buffer[0..count]) |*segment| {
@@ -80,7 +80,7 @@ test "a manifest that keeps every rule reads back as written" {
     try shakedown.check(testing.allocator, {}, roundTrip, .{ .seed = 0x6d616e69, .cases = 500 });
 }
 
-const Broken = enum { generation, term_bytes, id, fields, field, format, older, newer, order, number, empty, none_deleted, all_deleted, later_deletions };
+const Broken = enum { generation, term_bytes, id, fields, field, format, older, newer, order, number, last, empty, none_deleted, all_deleted, later_deletions };
 
 fn breaks(_: void, case: *shakedown.Case) anyerror!void {
     const s = case.source;
@@ -147,6 +147,14 @@ fn breaks(_: void, case: *shakedown.Case) anyerror!void {
             m.next_segment = segments[m.segments.len - 1].number - gen.intRange(s, u64, 0, @min(segments[m.segments.len - 1].number, 2));
             break :blk error.Corrupt;
         },
+        .last => blk: {
+            // Nothing comes after either.
+            if (gen.boolean(s)) {
+                m.generation = std.math.maxInt(u64);
+                expected.generation = m.generation;
+            } else m.next_segment = std.math.maxInt(u64);
+            break :blk error.Corrupt;
+        },
         .empty => blk: {
             if (m.segments.len == 0) return;
             const i = gen.intRange(s, usize, 0, m.segments.len - 1);
@@ -159,9 +167,9 @@ fn breaks(_: void, case: *shakedown.Case) anyerror!void {
             segment.deletions = switch (broken) {
                 .none_deleted => .{ .generation = 0, .count = 0 },
                 .all_deleted => .{ .generation = 0, .count = segment.docs + gen.intRange(s, u32, 0, @min(std.math.maxInt(u32) - segment.docs, 2)) },
-                else => .{ .generation = m.generation +| 1, .count = 1 },
+                else => .{ .generation = m.generation + 1, .count = 1 },
             };
-            if (broken == .later_deletions and (m.generation == std.math.maxInt(u64) or segment.docs == 1)) return;
+            if (broken == .later_deletions and segment.docs == 1) return;
             break :blk error.Corrupt;
         },
     };
