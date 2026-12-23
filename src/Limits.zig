@@ -16,7 +16,8 @@ id_bytes: u32 = 4096,
 term_bytes: u16 = 255,
 /// The most terms a prefix expands to (`error.TooManyTerms` past it).
 expansions: u32 = 1024,
-/// The most clauses a query holds (`error.TooManyClauses`).
+/// The most clauses a query holds (`error.TooManyClauses`), each term of a
+/// phrase one.
 clauses: u32 = 1024,
 /// The deepest a query nests (`error.TooDeep`).
 depth: u16 = 64,

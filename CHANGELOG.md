@@ -34,6 +34,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A `commit` or `mergeStep` that fails part way, a cancel among the causes, leaves the writer able to make it again: the next one takes up a commit that reached the directory, and writes over the files of one that did not. So does a writer opened after one that died.
 - A cancel that comes after a commit or a merge is made, while its new segment is reopened or old files are removed, is returned at the task's next cancelation point.
 - A stored document as long as `Limits.document_bytes` allows, at any value of it, is committed and read back. A document of 2 GiB of text is `FieldTooLong` whatever the limit.
+- Each term of a phrase is one of a query's `Limits.clauses`, read or built in code: a longer phrase is `TooManyClauses`.
 - `add`, `delete` and `update` are done whole or not at all: one that runs out of memory holds nothing of its document and deletes nothing. A document that fills the buffer is held whether its segment can be closed at once or not; the next call closes it.
 
 ## [0.1.1] - 2026-12-20

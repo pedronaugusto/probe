@@ -162,8 +162,8 @@ checked as they are read, and a length a segment holds is bounded by the bytes a
 any read, so a doc id of one segment or snapshot never indexes another's. External ids are
 `aegis.id.Id(Doc, u64)`, or `[]const u8` where the id field is one; a text's offsets are checked to rise
 inside their section when it is opened. A document past `Limits.document_bytes`, or a text id past
-`Limits.id_bytes`, is `FieldTooLong` before analysis. Query text is untrusted; the parser bounds clauses,
-depth and prefix expansions.
+`Limits.id_bytes`, is `FieldTooLong` before analysis. The parser bounds a query's clauses, each term of
+a phrase one, and its depth, and a search bounds the terms a prefix or a regex expands to.
 
 ## Proof
 

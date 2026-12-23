@@ -102,7 +102,8 @@ pub const CheckError = error{ Invalid, TooManyClauses, TooDeep };
 /// Whether `node` is a query of `schema` within `limits`: each node of a
 /// field of its kind (a phrase's field keeping positions), a phrase's
 /// positions rising, a boost finite and not below 0, its clauses (every
-/// node) at most `limits.clauses` and its depth at most `limits.depth`.
+/// node, a phrase as many as its terms) at most `limits.clauses` and its
+/// depth at most `limits.depth`.
 pub fn check(node: *const Node, schema: []const Schema.Field, limits: Limits) CheckError!void {
     var clauses: u32 = 0;
     try checkAt(node, schema, limits, &clauses, 1);
@@ -110,8 +111,12 @@ pub fn check(node: *const Node, schema: []const Schema.Field, limits: Limits) Ch
 
 fn checkAt(node: *const Node, schema: []const Schema.Field, limits: Limits, clauses: *u32, depth: u32) CheckError!void {
     if (depth > limits.depth) return error.TooDeep;
-    clauses.* += 1;
-    if (clauses.* > limits.clauses) return error.TooManyClauses;
+    const own: usize = switch (node.*) {
+        .phrase => |p| @max(p.terms.len, 1),
+        else => 1,
+    };
+    if (own > limits.clauses - clauses.*) return error.TooManyClauses;
+    clauses.* += @intCast(own);
     switch (node.*) {
         .term, .prefix => |t| {
             const kind = (try fieldOf(schema, t.field)).kind;

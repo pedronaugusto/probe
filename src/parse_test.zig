@@ -144,6 +144,21 @@ test "a query that does not read says where and why" {
     try expectFails(many, error.TooManyClauses, many.len, .too_many_clauses);
 }
 
+test "each term of a phrase is a clause of the query" {
+    const limits: Limits = .{ .clauses = 8, .depth = 4 };
+    var longest = try read("body:\"a b c d e f g h\"", .{ .limits = limits });
+    defer longest.deinit();
+    try expect.equal(@as(usize, 8), longest.root.phrase.terms.len);
+    // Quoted, split out of one word, and the words of a field with no
+    // positions with the node that joins them.
+    for ([_][]const u8{ "body:\"a b c d e f g h i\"", "body:a-b-c-d-e-f-g-h-i", "title:a-b-c-d-e-f-g-h", "body:x body:\"a b c d e f g\"" }) |text|
+        try expectFails(text, error.TooManyClauses, text.len, .too_many_clauses);
+    const terms: [9][]const u8 = @splat("a");
+    const positions = [_]u32{ 0, 1, 2, 3, 4, 5, 6, 7, 8 };
+    try Tree.check(&.{ .phrase = .{ .field = body, .terms = terms[0..8], .positions = positions[0..8] } }, &schema, limits);
+    try expect.failure(error.TooManyClauses, Tree.check(&.{ .phrase = .{ .field = body, .terms = &terms, .positions = &positions } }, &schema, limits));
+}
+
 /// Any bytes read as a tree of the schema within the limits, or as an
 /// error whose diagnostics lie inside the text.
 fn readsAnyBytes(_: void, case: *shakedown.Case) anyerror!void {

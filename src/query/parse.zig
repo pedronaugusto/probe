@@ -31,11 +31,11 @@
 //! - `\` takes the next byte as it is, so `\:`, `\*` and `\"` are plain.
 //!
 //! The text is `input.Untrusted`. What does not read is `error.Invalid`,
-//! a query past `Limits.clauses` nodes `error.TooManyClauses` and past
-//! `Limits.depth` `error.TooDeep`, each with `Diagnostics` at the byte it
-//! is found at; the reader nests no deeper than `Limits.depth`. A query
-//! with no clause left (empty, or words that analyze to nothing) matches
-//! nothing.
+//! a query past `Limits.clauses` (its nodes, a phrase as many as its terms)
+//! `error.TooManyClauses` and past `Limits.depth` `error.TooDeep`, each
+//! with `Diagnostics` at the byte it is found at; the reader nests no deeper
+//! than `Limits.depth`. A query with no clause left (empty, or words that
+//! analyze to nothing) matches nothing.
 //!
 //! This file is internal. `probe.zig` is the package.
 const std = @import("std");
@@ -173,9 +173,14 @@ const Parser = struct {
 
     /// One more node, within the clauses allowed.
     fn node(p: *Parser, n: Node) Error!Node {
+        try p.clause();
+        return n;
+    }
+
+    /// One more clause, within those allowed.
+    fn clause(p: *Parser) Error!void {
         p.clauses += 1;
         if (p.clauses > p.limits.clauses) return p.fail(p.at, .too_many_clauses, error.TooManyClauses);
-        return n;
     }
 
     fn skipSpace(p: *Parser) void {
@@ -417,6 +422,7 @@ const Parser = struct {
 
     /// The clause of `text` analyzed as the field at `place` analyzes: one
     /// term, or the phrase of several when `as_phrase`, else all of them.
+    /// Each term is a clause, counted before it is kept.
     fn analyzed(p: *Parser, place: u32, text: []const u8, slop: u32, as_phrase: bool) Error!?Node {
         var terms: std.ArrayList([]const u8) = .empty;
         var positions: std.ArrayList(u32) = .empty;
@@ -430,6 +436,7 @@ const Parser = struct {
                         terms.items[terms.items.len - 1] = try p.arena.dupe(u8, t.term);
                         continue;
                     }
+                    try p.clause();
                     try terms.append(p.arena, try p.arena.dupe(u8, t.term));
                     try positions.append(p.arena, t.position);
                 }
@@ -437,12 +444,12 @@ const Parser = struct {
         }
         switch (terms.items.len) {
             0 => return null,
-            1 => return try p.node(.{ .term = .{ .field = place, .bytes = terms.items[0] } }),
+            1 => return .{ .term = .{ .field = place, .bytes = terms.items[0] } },
             else => {},
         }
-        if (as_phrase) return try p.node(.{ .phrase = .{ .field = place, .terms = terms.items, .positions = positions.items, .slop = slop } });
+        if (as_phrase) return .{ .phrase = .{ .field = place, .terms = terms.items, .positions = positions.items, .slop = slop } };
         const children = try p.arena.alloc(Node, terms.items.len);
-        for (children, terms.items) |*c, t| c.* = try p.node(.{ .term = .{ .field = place, .bytes = t } });
+        for (children, terms.items) |*c, t| c.* = .{ .term = .{ .field = place, .bytes = t } };
         return try p.node(.{ .@"and" = children });
     }
 

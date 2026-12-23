@@ -881,14 +881,14 @@ fn compileNode(r: *Run, seg: *const segment.read.Segment, plan: *const Plan) Err
     const arena = r.segment_arena.allocator();
     return switch (plan.*) {
         .term => |t| {
-            const term = try termOf(r, seg, t.term.field, t.term.bytes, t.weight, false) orelse return .{ .kind = .none };
+            const term = try arena.create(Term);
+            if (!try termOf(r, term, seg, t.term.field, t.term.bytes, t.weight, false)) return .{ .kind = .none };
             return .{ .kind = .{ .term = term } };
         },
         .phrase => |p| {
             const terms = try arena.alloc(Term, p.phrase.terms.len);
             for (p.phrase.terms, terms) |bytes, *t| {
-                const one = try termOf(r, seg, p.phrase.field, bytes, p.weight, true) orelse return .{ .kind = .none };
-                t.* = one.*;
+                if (!try termOf(r, t, seg, p.phrase.field, bytes, p.weight, true)) return .{ .kind = .none };
             }
             // The rarest term first; equals by their place.
             const by_freq = try arena.alloc(sorting.Key, terms.len);
@@ -967,11 +967,11 @@ fn compileNode(r: *Run, seg: *const segment.read.Segment, plan: *const Plan) Err
     };
 }
 
-/// The term `bytes` of the field at `place` in `seg`, with its positions
-/// when `positioned`, or null when the segment holds no such term there.
-fn termOf(r: *Run, seg: *const segment.read.Segment, place: u32, bytes: []const u8, weight: bm25.Weight, positioned: bool) Error!?*Term {
-    const reader = try seg.term(r.io, place, bytes) orelse return null;
-    const t = try r.segment_arena.allocator().create(Term);
+/// Fills `t` with the term `bytes` of the field at `place` in `seg`, with
+/// its positions when `positioned`; false when the segment holds no such
+/// term there.
+fn termOf(r: *Run, t: *Term, seg: *const segment.read.Segment, place: u32, bytes: []const u8, weight: bm25.Weight, positioned: bool) Error!bool {
+    const reader = try seg.term(r.io, place, bytes) orelse return false;
     t.* = .{
         .run = r,
         .segment = seg,
@@ -981,7 +981,7 @@ fn termOf(r: *Run, seg: *const segment.read.Segment, place: u32, bytes: []const 
         .reader = reader.postings,
         .positions = if (positioned) reader.positions else null,
     };
-    return t;
+    return true;
 }
 
 /// The documents of every term of the field at `t.field` in `seg` that
