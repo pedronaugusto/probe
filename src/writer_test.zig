@@ -6,6 +6,7 @@
 //! runs out of memory keeps what was added for the next, and a document that
 //! fills the segment being built is held once. No listing of the directory
 //! is moved by another, and one that misses the last commit removes no file.
+//! A commit or a merge canceled at any step is made again by the same writer.
 //! A second writer is refused while the first holds the lock.
 const std = @import("std");
 const shakedown = @import("shakedown");
@@ -280,6 +281,79 @@ test "a commit that runs out of memory keeps what was added and deleted for the 
         // Each allocation of the commit was refused once.
         try testing.expect(n > 10);
     }
+}
+
+test "a commit or a merge canceled at any step leaves the same writer to commit all it holds" {
+    const options: Writer.Options = .{ .keep_commits = 1, .merge = .{ .segments_per_tier = 2, .max_merge_at_once = 2 } };
+    for ([_]bool{ false, true }) |merges| {
+        var n: u32 = 1;
+        while (true) : (n += 1) {
+            var tmp = testing.tmpDir(.{ .iterate = true });
+            defer tmp.cleanup();
+            const fio = try shakedown.FaultIo.init(testing.allocator, io, .{});
+            defer fio.deinit();
+            const faulted = fio.io();
+            var w: Writer = try .open(testing.allocator, faulted, tmp.dir, &schema, options);
+            defer w.deinit(faulted);
+            // Four segments: one is deleted below, and three are one more
+            // than the policy allows.
+            for ([_]Doc{ .{ .id = 1, .serial = 0 }, .{ .id = 2, .serial = 1 }, .{ .id = 3, .serial = 2 }, .{ .id = 4, .serial = 3 } }) |d| {
+                try put(&w, .integer, d, false);
+                _ = try w.commit(faulted);
+            }
+            // A new segment and a changed one, which the commit publishes
+            // and the merge leaves for the next.
+            try put(&w, .integer, .{ .id = 5, .serial = 4 }, false);
+            try w.delete(.{ .integer = 1 });
+            // airlock asks for a cancel before each of its calls.
+            try fio.setPlan(&.{.{ .at = .{ .nth = .{ .call = .checkCancel, .n = n } }, .fault = .cancel }});
+            const failed = if (step(&w, faulted, merges)) |_| false else |_| true;
+            const fired = fio.fired().len > 0;
+            try fio.setPlan(&.{});
+            const generation = w.generation;
+            // What is added and deleted since goes with the next commit too.
+            try w.refresh(faulted);
+            try put(&w, .integer, .{ .id = 6, .serial = 5 }, false);
+            try w.delete(.{ .integer = 2 });
+            const want = [_]Doc{ .{ .id = 3, .serial = 2 }, .{ .id = 4, .serial = 3 }, .{ .id = 5, .serial = 4 }, .{ .id = 6, .serial = 5 } };
+            _ = try w.commit(faulted);
+            try expectHolds(&w, &want);
+            try expectCommitted(tmp.dir, &want);
+            try expectPruned(tmp.dir, .integer, 1);
+            try step(&w, faulted, true);
+            try expectHolds(&w, &want);
+            try expectCommitted(tmp.dir, &want);
+            if (!fired) {
+                // Every cancel was tried: this one was committed, or merged.
+                try testing.expect(!failed);
+                try expect.equal(@as(u64, 5), generation);
+                break;
+            }
+        }
+        try testing.expect(n > 5);
+    }
+}
+
+/// A merge step of `w`, or a commit.
+fn step(w: *Writer, step_io: std.Io, merges: bool) !void {
+    if (merges) {
+        _ = try w.mergeStep(step_io, null);
+    } else {
+        _ = try w.commit(step_io);
+    }
+}
+
+test "a segment file no commit names, left by a writer that died, is written over" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var name_buffer: [segment.files.max_name_bytes]u8 = undefined;
+    try tmp.dir.writeFile(io, .{ .sub_path = segment.files.name(&name_buffer, 0, .segment, 0), .data = "cut short" });
+    var w: Writer = try .open(testing.allocator, io, tmp.dir, &schema, .{ .durability = .none });
+    defer w.deinit(io);
+    const doc: Doc = .{ .id = 1, .serial = 0 };
+    try put(&w, .integer, doc, false);
+    _ = try w.commit(io);
+    try expectCommitted(tmp.dir, &.{doc});
 }
 
 /// `testing.io`, but for listings that end before they read a name: what a

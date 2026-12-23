@@ -22,8 +22,12 @@
 //! the manifest that names them, so a crash leaves the commit before or
 //! this one, whole. It then removes the manifests past the last
 //! `Options.keep_commits` and every file none of those names, then syncs
-//! the directory once; a removal that fails is left to the next commit or
-//! the next writer's open.
+//! the directory once; a removal that fails is left to the next commit.
+//!
+//! A commit or a merge that fails while its files get their names may have
+//! left some of them, its manifest among them: the next one first asks the
+//! directory (`settle`), takes a manifest that is there as the commit it
+//! is, and writes over any other file.
 //!
 //! A segment whose every document is deleted leaves the next manifest. What
 //! is not committed when the writer closes is dropped.
@@ -151,6 +155,9 @@ buffered: std.ArrayList(BufferedDelete) = .empty,
 doomed: std.ArrayList(Doomed) = .empty,
 /// Commits after which the removal of old files failed, left to a later one.
 prunes_failed: u32 = 0,
+/// Which batch failed after it began to give files their names, until
+/// `settle` finds whether its manifest is there.
+unsettled: ?enum { commit, merge } = null,
 /// New segments a commit could not reopen from their files, held in memory.
 reopens_failed: u32 = 0,
 
@@ -402,6 +409,7 @@ pub fn refresh(w: *Writer, io: Io) AddError!void {
 /// changed deletions, then the manifest that names them, in one batch. The
 /// commit's generation; the last one's when nothing changed since.
 pub fn commit(w: *Writer, io: Io) CommitError!u64 {
+    try w.settle(io);
     try w.refresh(io);
     var changed = w.generation == 0;
     for (w.live.items) |l| changed = changed or !l.committed or l.changed;
@@ -446,20 +454,69 @@ pub fn commit(w: *Writer, io: Io) CommitError!u64 {
     try names.append(a, Manifest.name(&manifest_name, generation));
     try contents.append(a, manifest_bytes.written());
 
+    w.unsettled = .commit;
     try publish(a, io, dir, names.items, contents.items, w.options.durability);
+    w.landed(io, &manifest);
+    return generation;
+}
 
-    // Committed: the writer's state says so before anything can fail.
-    w.generation = generation;
+/// Brings the writer in step with the directory after a commit or a merge
+/// that failed once its files began to get their names: its manifest, if
+/// it is there, is the last commit's, made durable as a commit makes it.
+fn settle(w: *Writer, io: Io) error{ ReadFailed, WriteFailed, Canceled, OutOfMemory }!void {
+    const failed = w.unsettled orelse return;
+    var arena: std.heap.ArenaAllocator = .init(w.gpa);
+    defer arena.deinit();
+    const dir = w.dir.get();
+    const asked: committed.Asked = .{ .id = w.options.id, .fields = w.schema, .term_bytes = w.options.term_bytes };
+    const manifest = committed.manifest(arena.allocator(), io, dir, w.generation + 1, asked) catch |err| switch (err) {
+        error.NotFound => {
+            w.unsettled = null;
+            return;
+        },
+        error.Canceled => return error.Canceled,
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.ReadFailed,
+    };
+    _ = airlock.syncDir(io, dir, .{ .level = w.options.durability }) catch |err| switch (err) {
+        error.Canceled => return error.Canceled,
+        else => return error.WriteFailed,
+    };
+    switch (failed) {
+        .commit => w.landed(io, &manifest),
+        // The sources stay, holding the merged segment's documents: the
+        // next commit names them again, and removes the merged file.
+        .merge => {
+            w.generation = manifest.generation;
+            w.unsettled = null;
+        },
+    }
+}
+
+/// Takes `manifest`, a commit of this writer's that is in the directory, as
+/// its last: the segments it names are committed as it names them, those
+/// closed before it that it does not name were all deleted, and what the
+/// writer closed or deleted since stays for the next.
+fn landed(w: *Writer, io: Io, manifest: *const Manifest) void {
+    // The writer's state says so before anything can fail.
+    w.generation = manifest.generation;
+    w.unsettled = null;
     var kept: usize = 0;
+    var named: usize = 0;
     for (w.live.items) |*l| {
-        if (l.deleted_count == l.docs) {
-            l.deinit(w.gpa);
-            continue;
+        if (l.number < manifest.next_segment) {
+            // Both rise by number.
+            while (named < manifest.segments.len and manifest.segments[named].number < l.number) named += 1;
+            if (named == manifest.segments.len or manifest.segments[named].number != l.number) {
+                l.deinit(w.gpa);
+                continue;
+            }
+            const deletions = manifest.segments[named].deletions;
+            l.committed = true;
+            l.committed_count = if (deletions) |d| d.count else 0;
+            l.deletions_generation = if (deletions) |d| d.generation else null;
+            l.changed = l.deleted_count != l.committed_count;
         }
-        if (l.changed) l.deletions_generation = generation;
-        l.committed_count = l.deleted_count;
-        l.changed = false;
-        l.committed = true;
         w.live.items[kept] = l.*;
         kept += 1;
     }
@@ -467,7 +524,7 @@ pub fn commit(w: *Writer, io: Io) CommitError!u64 {
     // New segments are read from their files from now on; a snapshot that
     // holds one in memory keeps it there until it closes.
     for (w.live.items) |*l| {
-        if (l.held.get().from != .memory) continue;
+        if (!l.committed or l.held.get().from != .memory) continue;
         // One that cannot be reopened stays in memory, as committed as the
         // rest: its bytes are what its file holds.
         const held = w.reopened(io, l.number, l.docs) catch {
@@ -478,10 +535,9 @@ pub fn commit(w: *Writer, io: Io) CommitError!u64 {
         l.held = held;
     }
     w.prune(io) catch {
-        // What is left goes at the next commit, or the next writer's open.
+        // What is left goes at the next commit.
         w.prunes_failed += 1;
     };
-    return generation;
 }
 
 /// Segment `number`, of `docs` documents, held from its committed file.
@@ -530,12 +586,14 @@ fn publish(a: Allocator, io: Io, dir: Io.Dir, names: []const []const u8, content
     try commitPendings(a, io, pendings, level);
 }
 
-/// Commits `pendings` in one batch, the last after a fence: every file
-/// before it reaches the disk first.
+/// Commits `pendings` in one batch, the last, the manifest, after a fence:
+/// every file before it reaches the disk first. Those take the place of what
+/// is there under their names: no manifest names them yet, so it is what a
+/// batch that did not reach its manifest left.
 fn commitPendings(a: Allocator, io: Io, pendings: []airlock.Pending, level: airlock.Level) (Allocator.Error || airlock.Batch.Error)!void {
     const slots = try a.alloc(airlock.Batch.Slot, pendings.len + 1);
     var batch: airlock.Batch = .init(slots);
-    for (pendings[0 .. pendings.len - 1]) |*p| batch.addPending(io, p, .create_new);
+    for (pendings[0 .. pendings.len - 1]) |*p| batch.addPending(io, p, .replace);
     batch.fence();
     batch.addPending(io, &pendings[pendings.len - 1], .create_new);
     _ = batch.commit(io, .{ .level = level }) catch |err| {
@@ -561,9 +619,10 @@ pub const MergeReport = struct {
 /// manifest that names it in their place and the rest of the last commit as
 /// it was, in one batch, the segment before a fence. What the writer holds
 /// and has not committed stays for the next commit. A merge that fails
-/// leaves the index as it was; a source whose bytes are not what its table
+/// leaves the index holding what it held; a source whose bytes are not what its table
 /// says is `Corrupt`, `diagnostic` told which.
 pub fn mergeStep(w: *Writer, io: Io, diagnostic: ?*merge.Diagnostic) MergeError!?MergeReport {
+    try w.settle(io);
     var arena: std.heap.ArenaAllocator = .init(w.gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -633,13 +692,17 @@ pub fn mergeStep(w: *Writer, io: Io, diagnostic: ?*merge.Diagnostic) MergeError!
     };
     // Room for the merged segment, so nothing fails once it is committed.
     try w.live.ensureUnusedCapacity(w.gpa, 1);
+    // The number is the merged segment's even if the batch fails: its
+    // manifest may be there all the same.
+    w.next_segment = number + 1;
+    w.unsettled = .merge;
     // A merge of documents all deleted writes no segment: its file is left
     // to the pending's discard.
     try commitPendings(a, io, if (docs > 0) pendings[0..2] else pendings[1..2], w.options.durability);
 
     // Committed: the writer's state says so before anything can fail.
     w.generation = generation;
-    w.next_segment = number + 1;
+    w.unsettled = null;
     const merged: ?Held.Handle = if (docs == 0) null else w.reopened(io, number, docs) catch blk: {
         // The sources stay, holding the same documents: the next commit
         // names them again, and the merged file goes with the next prune.
