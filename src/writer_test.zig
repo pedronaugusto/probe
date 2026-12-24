@@ -224,20 +224,63 @@ test "a writer's segments hold its model's documents through adds, deletes, upda
     }
 }
 
-test "the bytes of text ids, added and deleted, count toward the buffer" {
+test "the bytes of the text ids added count toward the buffer, and a delete keeps nothing" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     var w: Writer = try .open(testing.allocator, io, tmp.dir, &schema, .{ .id = .text, .buffer_bytes = 100 });
     defer w.deinit(io);
     const values = [_]segment.write.Value{ .{ .text = "" }, .{ .keyword = "" } };
     const path: [40]u8 = @splat('a');
-    // 40 bytes of an id added and 40 of one deleted, then 40 more pass 100.
-    try w.add(io, .{ .id = .{ .text = &path }, .values = &values });
+    // 40 bytes of an id added twice, and a third 40 pass 100.
+    for (0..2) |_| try w.add(io, .{ .id = .{ .text = &path }, .values = &values });
     try w.delete(.{ .text = &path });
     try expect.equal(@as(usize, 0), w.live.items.len);
     try w.add(io, .{ .id = .{ .text = &path }, .values = &values });
     try expect.equal(@as(usize, 1), w.live.items.len);
-    try expect.equal(@as(u32, 1), w.live.items[0].deleted_count);
+    try expect.equal(@as(u32, 2), w.live.items[0].deleted_count);
+}
+
+test "deletes of ids the segment being built does not hold take no memory" {
+    for (std.enums.values(IdKind)) |id_kind| {
+        var tmp = testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        var counted: shakedown.alloc.Counting = .init(testing.allocator);
+        var w: Writer = try .open(counted.allocator(), io, tmp.dir, &schema, .{ .id = id_kind, .durability = .none });
+        defer w.deinit(io);
+        try put(&w, id_kind, .{ .id = 1, .serial = 0 }, false);
+        const held = counted.live_bytes;
+        for (2..2000) |id| {
+            var id_buffer: [reference.id_bytes]u8 = undefined;
+            try w.delete(reference.idOf(&id_buffer, id_kind, id));
+        }
+        try expect.equal(held, counted.live_bytes);
+        try w.refresh(io);
+        try expectHolds(&w, &.{.{ .id = 1, .serial = 0 }});
+    }
+}
+
+test "an id updated again and again is deleted in steps as many as its documents, and its dead ones are not walked again" {
+    const updates = 500;
+    for (std.enums.values(IdKind)) |id_kind| {
+        var tmp = testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        var w: Writer = try .open(testing.allocator, io, tmp.dir, &schema, .{ .id = id_kind, .durability = .none });
+        defer w.deinit(io);
+        for (0..updates) |n| try put(&w, id_kind, .{ .id = 7, .serial = @intCast(n) }, true);
+        _ = try w.commit(io);
+        try expect.equal(@as(u64, updates), w.walked);
+        try expectHolds(&w, &.{.{ .id = 7, .serial = updates - 1 }});
+        // Its live document and the first dead one, whatever lies below.
+        w.walked = 0;
+        try put(&w, id_kind, .{ .id = 7, .serial = updates }, true);
+        try expect.equal(@as(u64, 2), w.walked);
+        // And now the first dead one alone.
+        w.walked = 0;
+        try put(&w, id_kind, .{ .id = 7, .serial = updates + 1 }, true);
+        try expect.equal(@as(u64, 1), w.walked);
+        _ = try w.commit(io);
+        try expectHolds(&w, &.{.{ .id = 7, .serial = updates + 1 }});
+    }
 }
 
 /// Adds, or with `update` updates, the document `d` of an index whose ids

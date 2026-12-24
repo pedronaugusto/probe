@@ -166,10 +166,10 @@ pub fn Index(comptime Doc: type) type {
                 try w.inner.add(io, .{ .id = keyOf(@field(doc, id_name)), .values = &values });
             }
 
-            /// Deletes every document added with `id` before; a text id is
-            /// copied. One longer than the `Limits.id_bytes` the documents
-            /// were added under deletes nothing: none was added. One that
-            /// fails deletes nothing.
+            /// Deletes every document added with `id` before; nothing of
+            /// `id` is kept. One longer than the `Limits.id_bytes` the
+            /// documents were added under deletes nothing: none was added.
+            /// One that fails deletes nothing.
             pub fn delete(w: *Writer, id: Id) AddError!void {
                 try w.inner.delete(keyOf(id));
             }

@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- A document's id may be a text: `.id = .path` names any `[]const u8` field, and `probe.Id(Doc)` is then `[]const u8`, so `w.delete("notes/old.md")` deletes by it. A text id is held whole at any length up to `Limits.id_bytes` (4096, `FieldTooLong` past it), however its field is indexed; declare the field `.keyword` too to search by it. `delete` and `update` copy the id, and a hit's lives until `Hits.deinit`, after the reader too.
+- A document's id may be a text: `.id = .path` names any `[]const u8` field, and `probe.Id(Doc)` is then `[]const u8`, so `w.delete("notes/old.md")` deletes by it. A text id is held whole at any length up to `Limits.id_bytes` (4096, `FieldTooLong` past it), however its field is indexed; declare the field `.keyword` too to search by it. `add` and `update` copy the id, and a hit's lives until `Hits.deinit`, after the reader too.
 - `Limits.id_bytes`, the longest text id.
 
 ### Breaking
@@ -38,6 +38,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A manifest whose generation or next segment number is past the last a writer can count on from, 2^63 - 1, is `Corrupt`.
 - A term dictionary with a node that leads to no key, or that gives more keys than it says it holds, is `Corrupt`: a prefix, a regex or a merge over any bytes ends.
 - A regex's literals fold together where they compose, as the field's text does, not only a character and the marks on it: `/각/` typed as its separate letters finds `각`, and so does an Indic vowel sign typed in two parts.
+- Updating one id any number of times between two refreshes costs a step for each of its documents, where `refresh` and `commit` took one for each pair of them; and an id's deleted documents are not walked again by its next update.
+- A delete keeps no memory in the writer: a run of them, of ids the segment being built does not hold among them, is bounded however long it is.
 - `add`, `delete` and `update` are done whole or not at all: one that runs out of memory holds nothing of its document and deletes nothing. A document that fills the buffer is held whether its segment can be closed at once or not; the next call closes it.
 
 ## [0.1.1] - 2026-12-20

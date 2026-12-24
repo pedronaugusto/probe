@@ -15,7 +15,8 @@
 //! Documents are gathered in a segment being built until `refresh`, or
 //! until their bytes pass `Options.buffer_bytes`, closes it in memory. A
 //! delete marks every document of its id in the segments there are and,
-//! for the segment being built, every document added before it. `commit`
+//! in the segment being built, every document added before it; it keeps
+//! nothing of an id no document there has. `commit`
 //! writes each new segment's file and each changed deletion bitmap as
 //! airlock pendings, then after a fence the new manifest, and commits them
 //! in one batch at `Options.durability`: the files reach the disk before
@@ -129,10 +130,6 @@ const Live = struct {
     }
 };
 
-/// A delete of the segment being built: `id`'s documents below `upto`. A
-/// text id is a copy on the segment's arena.
-const BufferedDelete = struct { id: IdKey, upto: u32 };
-
 /// A document to delete: its segment's place among the live ones, and its
 /// place there.
 const Doomed = struct { live: usize, doc: u32 };
@@ -151,9 +148,10 @@ next_segment: u64,
 live: std.ArrayList(Live) = .empty,
 building: ?write.Builder = null,
 building_bytes: usize = 0,
-buffered: std.ArrayList(BufferedDelete) = .empty,
 /// What the delete under way found, kept for its memory.
 doomed: std.ArrayList(Doomed) = .empty,
+/// Documents looked at to delete an id's.
+walked: u64 = 0,
 /// Commits after which the removal of old files failed, left to a later one.
 prunes_failed: u32 = 0,
 /// Which batch failed after it began to give files their names, until
@@ -246,7 +244,6 @@ fn dropSegments(w: *Writer) void {
     for (w.live.items) |*l| l.deinit(w.gpa);
     w.live.deinit(w.gpa);
     if (w.building) |*b| b.deinit();
-    w.buffered.deinit(w.gpa);
     w.doomed.deinit(w.gpa);
 }
 
@@ -317,63 +314,57 @@ fn hold(w: *Writer, doc: write.Document) Allocator.Error!void {
         .text, .keyword => |bytes| bytes.len,
         .numeric => 8,
     };
-    w.building_bytes += textBytes(doc.id);
-}
-
-/// The bytes the segment being built holds of a text id.
-fn textBytes(id: IdKey) usize {
-    return switch (id) {
+    w.building_bytes += switch (doc.id) {
         .integer => 0,
         .text => |text| text.len,
     };
 }
 
-/// Deletes every document of `id` added before it. A text id is copied where
-/// it is kept, and its bytes count with the documents'. One that fails
-/// deletes nothing.
+/// Deletes every document of `id` added before it. Nothing of `id` is kept.
+/// One that fails deletes nothing.
 pub fn delete(w: *Writer, id: IdKey) AddError!void {
-    w.deleteFound(try w.find(id));
+    try w.find(id);
+    w.deleteFound(id, w.gathered());
 }
 
 /// Deletes every document of `doc`'s id, then adds `doc`. One that fails
 /// does neither.
 pub fn update(w: *Writer, io: Io, doc: write.Document) AddError!void {
     try w.makeRoom(io);
-    const buffered = try w.find(doc.id);
+    try w.find(doc.id);
+    const before = w.gathered();
     try w.hold(doc);
-    w.deleteFound(buffered);
+    w.deleteFound(doc.id, before);
     w.closeFull(io);
 }
 
-/// Finds every document of `id` in the closed segments (`doomed`), and makes
-/// room to delete them and those of the segment being built, so
-/// `deleteFound` cannot fail. The delete of the segment being built, if it
-/// holds a document.
-fn find(w: *Writer, id: IdKey) AddError!?BufferedDelete {
+/// The documents the segment being built holds.
+fn gathered(w: *const Writer) u32 {
+    return if (w.building) |*b| b.docs else 0;
+}
+
+/// Finds every live document of `id` in the closed segments (`doomed`), and
+/// makes room to delete them, so `deleteFound` cannot fail. A delete takes
+/// every document added with the id before it, so the first one met that is
+/// deleted, from the last added back, ends a segment's.
+fn find(w: *Writer, id: IdKey) AddError!void {
     w.doomed.clearRetainingCapacity();
     for (w.live.items, 0..) |*l, live| {
         var docs = try l.segmentOf().docsOf(id);
         while (docs.next()) |doc| {
+            w.walked += 1;
+            if (l.deleted) |d| if (d.has(doc)) break;
             try l.reserve(w.gpa);
             try w.doomed.append(w.gpa, .{ .live = live, .doc = doc });
         }
     }
-    const b = if (w.building) |*b| b else return null;
-    if (b.docs == 0) return null;
-    try w.buffered.ensureUnusedCapacity(w.gpa, 1);
-    const kept: IdKey = switch (id) {
-        .integer => id,
-        .text => |text| .{ .text = try b.arena.allocator().dupe(u8, text) },
-    };
-    return .{ .id = kept, .upto = b.docs };
 }
 
-/// Deletes what `find` found last.
-fn deleteFound(w: *Writer, buffered: ?BufferedDelete) void {
+/// Deletes what `find` found last, and the documents of `id` below `docs` in
+/// the segment being built.
+fn deleteFound(w: *Writer, id: IdKey, docs: u32) void {
     for (w.doomed.items) |d| w.live.items[d.live].delete(d.doc);
-    const b = buffered orelse return;
-    w.buffered.appendAssumeCapacity(b);
-    w.building_bytes += textBytes(b.id);
+    if (w.building) |*b| b.delete(id, docs);
 }
 
 /// Closes the segment being built, in memory, with its documents deleted
@@ -400,10 +391,12 @@ pub fn refresh(w: *Writer, io: Io) AddError!void {
     const seg = held.get().read();
     var live: Live = .{ .number = number, .docs = b.docs, .held = held, .committed = false };
     errdefer if (live.deleted) |*d| d.deinit(w.gpa);
-    for (w.buffered.items) |d| {
+    var deletes = b.deletes();
+    while (deletes.next()) |d| {
         var docs = try seg.docsOf(d.id);
         while (docs.next()) |doc| {
-            if (doc >= d.upto) continue;
+            w.walked += 1;
+            if (doc >= d.docs) continue;
             try live.reserve(w.gpa);
             live.delete(doc);
         }
@@ -411,7 +404,6 @@ pub fn refresh(w: *Writer, io: Io) AddError!void {
     try w.live.append(w.gpa, live);
     // The writer holds the closed segment: what it was built from goes.
     w.next_segment += 1;
-    w.buffered.clearRetainingCapacity();
     b.deinit();
     w.building = null;
     w.building_bytes = 0;

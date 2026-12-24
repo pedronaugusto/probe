@@ -148,6 +148,33 @@ pub const Ids = union(IdKind) {
         };
     }
 
+    /// Documents by the id they hold, for a map keyed by document.
+    const ByDoc = struct {
+        ids: *const Ids,
+
+        pub fn hash(c: ByDoc, doc: u32) u64 {
+            return ById.hash(.{ .ids = c.ids }, c.ids.at(doc));
+        }
+
+        pub fn eql(c: ByDoc, a: u32, b: u32) bool {
+            return a == b or c.ids.at(a).eql(c.ids.at(b));
+        }
+    };
+
+    /// An id sought in a map keyed by document.
+    const ById = struct {
+        ids: *const Ids,
+
+        pub fn hash(_: ById, id: IdKey) u64 {
+            var buffer: [8]u8 = undefined;
+            return std.hash.Wyhash.hash(0, id.bytes(&buffer));
+        }
+
+        pub fn eql(c: ById, id: IdKey, doc: u32) bool {
+            return id.eql(c.ids.at(doc));
+        }
+    };
+
     /// Each document, by id then by doc, behind a number the documents of
     /// one id share: each run of a number is an id's documents.
     fn sorted(ids: *const Ids, gpa: Allocator) Allocator.Error![]sorting.Key {
@@ -206,9 +233,14 @@ pub const Builder = struct {
     term_buffer: []u8,
     ids: Ids,
     docs: u32 = 0,
+    /// Each id held, by the first document added with it: its documents
+    /// below the value are deleted.
+    deleted: Deleted = .empty,
     store: store.Writer,
     /// A document's stored values, gathered for the store.
     stored: []store.Value,
+
+    const Deleted = std.HashMapUnmanaged(u32, u32, Ids.ByDoc, std.hash_map.default_max_load_percentage);
 
     /// A builder for documents of `schema` whose ids are `id_kind`, each
     /// term cut to `term_bytes`.
@@ -234,6 +266,7 @@ pub const Builder = struct {
         b.gpa.free(b.fields);
         b.gpa.free(b.term_buffer);
         b.ids.deinit(b.gpa);
+        b.deleted.deinit(b.gpa);
         b.store.deinit();
         b.gpa.free(b.stored);
         b.arena.deinit();
@@ -246,6 +279,8 @@ pub const Builder = struct {
         aegis.assert.invariant(b.docs < std.math.maxInt(u32), "a segment holds fewer than 2^32 documents");
         const id = b.docs;
         errdefer b.undo();
+        const by_doc: Ids.ByDoc = .{ .ids = &b.ids };
+        try b.deleted.ensureUnusedCapacityContext(b.gpa, 1, by_doc);
         for (b.schema, b.fields, doc.values) |schema, *field, value| switch (value) {
             .text => |text| {
                 aegis.assert.invariant(schema.kind == .text, "a text value is a text field's");
@@ -276,9 +311,37 @@ pub const Builder = struct {
         try b.ids.append(b.gpa, doc.id);
         // The store last: a block it closes is not opened again.
         try b.store.add(b.stored[0..n]);
+        const first = b.deleted.getOrPutAssumeCapacityContext(id, by_doc);
+        if (!first.found_existing) first.value_ptr.* = 0;
         b.docs += 1;
         return id;
     }
+
+    /// Deletes the documents of `id` below `docs`, no fewer than an earlier
+    /// call for it gave: a later delete covers the ones before it. Nothing is
+    /// kept of an id no document here has.
+    pub fn delete(b: *Builder, id: IdKey, docs: u32) void {
+        const below = b.deleted.getPtrAdapted(id, @as(Ids.ById, .{ .ids = &b.ids })) orelse return;
+        below.* = docs;
+    }
+
+    /// Each id with a document deleted, once.
+    pub fn deletes(b: *const Builder) Deletes {
+        return .{ .ids = &b.ids, .each = b.deleted.iterator() };
+    }
+
+    pub const Deletes = struct {
+        ids: *const Ids,
+        each: Deleted.Iterator,
+
+        /// An id, whose documents below `docs` are deleted.
+        pub fn next(d: *Deletes) ?struct { id: IdKey, docs: u32 } {
+            while (d.each.next()) |e| {
+                if (e.value_ptr.* > 0) return .{ .id = d.ids.at(e.key_ptr.*), .docs = e.value_ptr.* };
+            }
+            return null;
+        }
+    };
 
     /// Drops what an `add` that failed gathered of its document, the one
     /// after `docs`: all but the store, which undoes its own.
