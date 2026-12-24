@@ -580,25 +580,27 @@ const Parser = struct {
 /// What `parse` builds for a word in the field at `place`, on `arena`: a
 /// term, a phrase of its parts or all of them, a prefix when `prefix`, a
 /// keyword's bytes, a numeric field's one value; null when it analyzes to
-/// nothing. The query builders build words with it.
+/// nothing. The query builders build words with it. Nothing of `text` is
+/// kept, here and in the two below.
 pub fn wordClause(arena: Allocator, schema: []const Schema.Field, limits: Limits, place: u32, text: []const u8, prefix: bool) Error!?Node {
     var p = try builder(arena, schema, limits, text);
-    return p.valueIn(place, .{ .bytes = text, .prefix = prefix, .escaped = false }, 0);
+    return p.valueIn(place, .{ .bytes = p.text, .prefix = prefix, .escaped = false }, 0);
 }
 
 /// What `parse` builds for `/pattern/` in the field at `place`.
 pub fn patternClause(arena: Allocator, schema: []const Schema.Field, limits: Limits, place: u32, text: []const u8) Error!?Node {
     var p = try builder(arena, schema, limits, text);
-    return p.patternOf(place, text, 0);
+    return p.patternOf(place, p.text, 0);
 }
 
 /// What `parse` builds for a quoted phrase in the field at `place`.
 pub fn phraseClause(arena: Allocator, schema: []const Schema.Field, limits: Limits, place: u32, text: []const u8, slop: u32) Error!?Node {
     var p = try builder(arena, schema, limits, text);
-    return p.phraseOf(place, text, slop, 0);
+    return p.phraseOf(place, p.text, slop, 0);
 }
 
-/// A parser that builds clauses of `text`.
+/// A parser that builds clauses of a copy of `text` on `arena`, as `parse`
+/// builds them of bytes it gathered there: a clause may hold them.
 fn builder(arena: Allocator, schema: []const Schema.Field, limits: Limits, text: []const u8) Allocator.Error!Parser {
-    return .{ .arena = arena, .schema = schema, .limits = limits, .diagnostics = null, .text = "", .term = try arena.alloc(u8, words.foldBytes(text.len)), .defaults = &.{} };
+    return .{ .arena = arena, .schema = schema, .limits = limits, .diagnostics = null, .text = try arena.dupe(u8, text), .term = try arena.alloc(u8, words.foldBytes(text.len)), .defaults = &.{} };
 }

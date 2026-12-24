@@ -461,7 +461,8 @@ pub fn Index(comptime Doc: type) type {
             }
 
             /// A query's clauses, built on one arena and made a query by
-            /// `build`.
+            /// `build`. Nothing of the texts given is kept: the query holds
+            /// its own copy of each term.
             pub const Builder = struct {
                 arena: std.heap.ArenaAllocator,
                 limits: Limits = .{},

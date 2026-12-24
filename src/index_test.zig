@@ -128,6 +128,39 @@ test "a query built in code finds what its text finds" {
     try expect.equal(try r.count(io, &text), try r.count(io, &built));
 }
 
+test "a query built in code keeps nothing of the texts it was given" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const w = try filled(tmp.dir);
+    defer w.deinit(io);
+    const r = try w.reader();
+    defer r.deinit();
+    const Build = enum { term, prefix, phrase };
+    for (std.enums.values(Build)) |how| {
+        var b: Index.Query.Builder = .init(testing.allocator);
+        defer b.deinit();
+        var level = "ERR".*;
+        var word = "segment".*;
+        const clause = try b.@"and"(&.{
+            switch (how) {
+                .term => try b.term(.level, &level),
+                .prefix => try b.prefix(.level, &level),
+                .phrase => try b.phrase(.level, &level, 0),
+            },
+            switch (how) {
+                .term => try b.term(.message, &word),
+                .prefix => try b.prefix(.message, &word),
+                .phrase => try b.phrase(.message, &word, 0),
+            },
+        });
+        var q = try b.build(clause);
+        defer q.deinit();
+        @memset(&level, 'x');
+        @memset(&word, 'x');
+        try expect.equal(@as(u64, 2), try r.count(io, &q));
+    }
+}
+
 test "hits sort by a numeric field and page by cursor, the pages the whole list" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
