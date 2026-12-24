@@ -9,7 +9,9 @@
 //! One that finds a file gone read a manifest that commits since have moved
 //! past the writer's retention: it reads the newest manifest again, up to
 //! `Options.retries` times, and is `error.Busy` past them. A directory with
-//! no manifest is `error.NotFound`.
+//! no manifest is `error.NotFound`: at once where no writer ever opened it,
+//! and after as many listings where one did, since a commit made during a
+//! listing may hide both its manifest and the one before from it.
 //!
 //! This file is internal. `probe.zig` is the package.
 const std = @import("std");
@@ -36,7 +38,8 @@ pub const Options = struct {
     /// The most text a document of the index holds: what a stored block may
     /// decode to follows from it.
     document_bytes: u32 = 16 * 1024 * 1024,
-    /// How many times a manifest whose files are gone is read again.
+    /// How many times a manifest whose files are gone is read again, or a
+    /// listing that saw none made again.
     retries: u8 = 8,
     /// Told what differs when the index is `SchemaMismatch`.
     mismatch: ?*Manifest.Mismatch = null,
@@ -98,7 +101,8 @@ generation: u64,
 serial: u64 = 0,
 segments: []Segment,
 /// How many times the newest manifest was read again before this one
-/// opened whole: a manifest whose files a writer removed meanwhile.
+/// opened whole: a manifest whose files a writer removed meanwhile, or a
+/// listing it hid its manifests from.
 retried: u8 = 0,
 
 /// The number of a writer's snapshot, as the atomic cell holds it.
@@ -132,8 +136,9 @@ pub fn deinit(r: *Reader) void {
     r.* = undefined;
 }
 
-/// A file a manifest named, or the manifest itself, was not there.
-const AttemptError = error{Vanished} || error{ NotFound, Corrupt, VersionTooOld, VersionTooNew, SchemaMismatch, ReadFailed, Canceled, OutOfMemory };
+/// A file a manifest named, or the manifest itself, was not there
+/// (`Vanished`); no manifest was seen where there may be one (`Unseen`).
+const AttemptError = error{ Vanished, Unseen } || error{ NotFound, Corrupt, VersionTooOld, VersionTooNew, SchemaMismatch, ReadFailed, Canceled, OutOfMemory };
 
 fn openFrom(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, options: Options, previous: []const Segment) OpenError!Reader {
     var tries: u8 = 0;
@@ -143,8 +148,8 @@ fn openFrom(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, o
             opened.retried = tries;
             return opened;
         } else |err| switch (err) {
-            error.Vanished => {
-                if (tries == options.retries) return error.Busy;
+            error.Vanished, error.Unseen => {
+                if (tries == options.retries) return if (err == error.Unseen) error.NotFound else error.Busy;
                 tries += 1;
             },
             else => |e| return e,
@@ -156,7 +161,8 @@ fn attempt(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, op
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const asked: committed.Asked = .{ .id = options.id, .fields = schema, .term_bytes = options.term_bytes, .document_bytes = options.document_bytes, .mismatch = options.mismatch };
-    const generation = try committed.newestGeneration(io, dir) orelse return error.NotFound;
+    const newest = try committed.newest(io, dir);
+    const generation = newest.generation orelse return if (newest.written) error.Unseen else error.NotFound;
     const m = committed.manifest(arena.allocator(), io, dir, generation, asked) catch |err| {
         committed.Failed.manifest(options.failed, generation);
         return found(err);

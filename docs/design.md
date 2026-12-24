@@ -78,7 +78,8 @@ a dead writer left.
 answers anything and holds those handles until it closes, so an open snapshot never loses a file. The
 writer deletes a file only when none of the last `keep_commits` commits (2 by default) names it; a reader
 that still finds a file gone opens the newest manifest instead, up to `retries` times (`Busy` past
-them). In one process the writer and its readers hold the same segments through `aegis.Shared`. On
+them), and one whose listing of the directory saw no manifest, as a commit made meanwhile can cause,
+lists it again as many times before it is `NotFound`. In one process the writer and its readers hold the same segments through `aegis.Shared`. On
 Windows every open shares delete and the writer deletes with POSIX semantics, so a name goes at once
 while open handles stay valid; on a volume without them the name stays until the last handle closes,
 which is harmless since names are never reused.

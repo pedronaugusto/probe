@@ -1,11 +1,13 @@
-//! Snapshots: a directory with no commit has none, a manifest whose files
-//! stay gone is `Busy` past the retries, a reopen holds again the segments
-//! it shares with the snapshot before, and a snapshot reads its documents
-//! after the writer removed its files. That a snapshot never changes while
-//! the writer goes on is the writer's model property's.
+//! Snapshots: a directory with no commit has none, one whose listing saw no
+//! manifest is listed again, a manifest whose files stay gone is `Busy` past
+//! the retries, a reopen holds again the segments it shares with the snapshot
+//! before, and a snapshot reads its documents after the writer removed its
+//! files. That a snapshot never changes while the writer goes on is the
+//! writer's model property's.
 const std = @import("std");
 const Writer = @import("Writer.zig");
 const Reader = @import("Reader.zig");
+const Manifest = @import("Manifest.zig");
 const Schema = @import("Schema.zig");
 const segment = @import("segment.zig");
 const reference = @import("testing/reference.zig");
@@ -76,6 +78,63 @@ test "a directory with no commit has no snapshot" {
     var r = try w.reader();
     defer r.deinit();
     try expectHolds(&r, &.{.{ .id = 1, .serial = 0 }});
+}
+
+/// `testing.io`, but for listings that see no manifest: what one gives when a
+/// commit made during it names its manifest where the listing has passed, and
+/// removes the last one's before the listing comes to it.
+const Unseen = struct {
+    /// How many more listings see none.
+    var left: u32 = 0;
+    /// Whether the listing under way is one of them.
+    var hiding: bool = false;
+    var vtable: std.Io.VTable = undefined;
+
+    fn start() std.Io {
+        vtable = io.vtable.*;
+        vtable.dirRead = read;
+        return .{ .userdata = io.userdata, .vtable = &vtable };
+    }
+
+    fn read(userdata: ?*anyopaque, r: *std.Io.Dir.Reader, out: []std.Io.Dir.Entry) std.Io.Dir.Reader.Error!usize {
+        if (r.state == .reset) {
+            hiding = left > 0;
+            left -|= 1;
+        }
+        const n = try io.vtable.dirRead(userdata, r, out);
+        if (!hiding) return n;
+        var kept: usize = 0;
+        for (out[0..n]) |entry| {
+            if (Manifest.generationOf(entry.name) != null) continue;
+            out[kept] = entry;
+            kept += 1;
+        }
+        return kept;
+    }
+};
+
+test "a listing that a commit hid its manifests from is made again" {
+    const listed = Unseen.start();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var w: Writer = try .open(testing.allocator, io, tmp.dir, &schema, .{ .keep_commits = 1 });
+    defer w.deinit(io);
+    try add(&w, 1, 0);
+    _ = try w.commit(io);
+    defer Unseen.left = 0;
+    Unseen.left = 1;
+    var r = try Reader.open(testing.allocator, listed, tmp.dir, &schema, .{});
+    defer r.deinit();
+    try expect.equal(@as(u8, 1), r.retried);
+    Unseen.left = 2;
+    var again = try r.reopen(listed);
+    defer again.deinit();
+    try expect.equal(@as(u8, 2), again.retried);
+    try expectHolds(&again, &.{.{ .id = 1, .serial = 0 }});
+    // As many times as asked, and no more.
+    Unseen.left = 3;
+    try expect.failure(error.NotFound, Reader.open(testing.allocator, listed, tmp.dir, &schema, .{ .retries = 2 }));
+    try expect.equal(@as(u32, 0), Unseen.left);
 }
 
 test "a manifest whose segment file stays gone is read again, then Busy" {

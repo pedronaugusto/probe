@@ -100,7 +100,8 @@ pub fn Index(comptime Doc: type) type {
 
         pub const ReadOptions = struct {
             limits: Limits = .{},
-            /// How many times a manifest whose files went is read again.
+            /// How many times a manifest whose files went is read again,
+            /// or a listing that saw none is made again.
             retries: u8 = 8,
             /// Told why the index did not open.
             diagnostics: ?*OpenDiagnostics = null,

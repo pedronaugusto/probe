@@ -58,8 +58,6 @@ const read = segment.read;
 
 const Writer = @This();
 
-pub const lock_name = ".lock";
-
 /// The prefix of the temporary files the writer's pendings write.
 pub const temp_prefix = ".probe-";
 
@@ -166,7 +164,7 @@ reopens_failed: u32 = 0,
 /// for iteration (`.iterate = true`), since the writer lists it.
 pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, options: Options) OpenError!Writer {
     aegis.assert.invariant(options.keep_commits >= 1, "a writer keeps its last commit at least");
-    var lock: File = .init(dir.createFile(io, lock_name, .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true }) catch |err| switch (err) {
+    var lock: File = .init(dir.createFile(io, committed.lock_name, .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true }) catch |err| switch (err) {
         error.WouldBlock => return error.Locked,
         error.Canceled => return error.Canceled,
         error.SystemResources => return error.OutOfMemory,
@@ -191,7 +189,7 @@ pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, o
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const asked: committed.Asked = .{ .id = options.id, .fields = schema, .term_bytes = options.term_bytes, .document_bytes = options.document_bytes, .mismatch = options.mismatch };
-    if (try committed.newestGeneration(io, dir)) |generation| {
+    if ((try committed.newest(io, dir)).generation) |generation| {
         const m = committed.manifest(arena.allocator(), io, dir, generation, asked) catch |err| {
             committed.Failed.manifest(options.failed, generation);
             return err;

@@ -82,25 +82,32 @@ pub fn listing(io: Io, dir: Io.Dir) Error!Io.Dir {
     };
 }
 
-/// The newest generation a manifest in `dir` has, or null in a directory
-/// that has none.
-pub fn newestGeneration(io: Io, dir: Io.Dir) Error!?u64 {
+/// The writer's lock file, there from its first open on.
+pub const lock_name = ".lock";
+
+/// What one listing of a directory saw.
+pub const Newest = struct {
+    /// The newest generation a manifest has, or null where none was seen.
+    generation: ?u64 = null,
+    /// Whether a writer has opened the directory. One that commits as it is
+    /// listed names a manifest where the listing has passed and removes the
+    /// one it was to come to, so a listing of such a directory may see none
+    /// though there always was one.
+    written: bool = false,
+};
+
+/// Lists `dir` for its newest manifest.
+pub fn newest(io: Io, dir: Io.Dir) Error!Newest {
     const own = try listing(io, dir);
     defer own.close(io);
-    var highest: ?u64 = null;
+    var seen: Newest = .{};
     var it = own.iterate();
     while (it.next(io) catch |err| return listed(err)) |entry| {
+        if (std.mem.eql(u8, entry.name, lock_name)) seen.written = true;
         const generation = Manifest.generationOf(entry.name) orelse continue;
-        if (highest == null or generation > highest.?) highest = generation;
+        if (seen.generation == null or generation > seen.generation.?) seen.generation = generation;
     }
-    return highest;
-}
-
-/// The newest manifest in `dir` read on `arena`, or null in a directory
-/// that has none.
-pub fn newest(arena: Allocator, io: Io, dir: Io.Dir, asked: Asked) Error!?Manifest {
-    const generation = try newestGeneration(io, dir) orelse return null;
-    return try manifest(arena, io, dir, generation, asked);
+    return seen;
 }
 
 /// The manifest of `generation` in `dir`, read on `arena`.
