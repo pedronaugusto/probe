@@ -191,7 +191,8 @@ pub fn Index(comptime Doc: type) type {
             }
 
             /// Makes what was added durable: the files synced, then the
-            /// manifest replaced. Its generation, which names the commit.
+            /// manifest that names them published beside the last. Its
+            /// generation, which names the commit.
             /// One that fails keeps what was added, for the next.
             pub fn commit(w: *Writer, io: Io) CommitError!u64 {
                 return w.inner.commit(io);

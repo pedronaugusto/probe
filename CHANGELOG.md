@@ -92,5 +92,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The manifest is read through strand 0.16.0's JSON parse, its accepted input named apart from its options: the format's header ignores fields it does not know, the manifest refuses them and any member given twice, as before.
 - Requires Zig 0.17.1 (`minimum_zig_version`), the family's Zig.
 
-[Unreleased]: https://github.com/pedronaugusto/probe/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/pedronaugusto/probe/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/pedronaugusto/probe/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/pedronaugusto/probe/releases/tag/v0.1.0

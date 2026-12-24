@@ -8,15 +8,14 @@ last commit readable.
 
 ## Install
 
-Requires Zig 0.17. Fetch with `zig fetch --save git+https://github.com/pedronaugusto/probe`,
+Requires Zig 0.17.1. Fetch with `zig fetch --save git+https://github.com/pedronaugusto/probe`,
 then obtain the `probe` module through `b.dependency` and add it to your executable's imports.
 probe depends on aegis, xenoglyph, warp, strand, airlock and spectra; the dependency brings
 them, and nothing is wired by hand.
 
-## Status
+## Usage
 
-Its first release is 0.1.0. [The design](docs/design.md) says how it is built. A
-document type declares how its fields are indexed, and `Index(Doc)` writes, commits, merges
+A document type declares how its fields are indexed, and `Index(Doc)` writes, commits, merges
 and searches it:
 
 <!-- BEGIN GENERATED zig build docs -- usage -->
@@ -67,10 +66,10 @@ documents of that path, and `w.delete("notes/old.md")` deletes them. A text id i
 length up to `Limits.id_bytes` (4096), however its field is indexed; to search by it, declare
 the field a `.keyword` too. A hit's id lives until `Hits.deinit`, after the reader too.
 
-Built so far: the analysis of text into terms, the segment files, the writer with its commits
-and tiered merges, snapshots, queries (terms, phrases with slop, prefixes, regex terms, numeric ranges, and,
-or, not and boosts, from the query language or built in code) ranked by BM25 with block-max
-WAND, sorting by a numeric field, paging by cursor, and stored fields read back typed.
+A query is read from the query language (`Query.parse`) or built in code (`Query.Builder`):
+terms, phrases with slop, prefixes, regex terms, numeric ranges, and, or, not and boosts. A
+search ranks by BM25 with block-max WAND or sorts by a numeric field, and pages by cursor.
+[The design](docs/design.md) says how it is built and what is left out.
 
 ## Scoring
 
@@ -79,11 +78,11 @@ declaration (`.bm25 = .{ .k1 = 1.2, .b = 0.75 }` by default). These are read whe
 scored and never stored, so changing them changes scores and nothing else. The statistics
 are those of the whole snapshot, and as in Lucene a deleted document counts in them until a
 merge drops it, so a score can move after a merge although no document changed. Prefixes,
-numeric ranges and a match of every document score a constant 1, and a phrase scores by how many
-times it occurs, a looser occurrence counting less. A score is an `f32` computed in a fixed
-order from statistics rounded the same way on every target, so the same query on the same
-snapshot ranks the same hits with the same scores everywhere; equal scores are ordered by
-the hit's place in the snapshot.
+regex terms, numeric ranges and a match of every document score a constant 1, and a phrase
+scores by how many times it occurs, a looser occurrence counting less. A score is an `f32`
+computed in a fixed order from statistics rounded the same way on every target, so the same
+query on the same snapshot ranks the same hits with the same scores everywhere; equal scores
+are ordered by the hit's place in the snapshot.
 
 ## Testing
 

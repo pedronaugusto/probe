@@ -16,8 +16,8 @@ In:
   positions from the word's own, the whole word shares its first part's, and the next word follows the
   last part. A query's text goes through the same analysis, so `parse span` and `parseSpan` both find
   `parseSpan`.
-- Queries: terms, phrases with slop, prefixes, `and`, `or`, `not`, field scoping, numeric ranges, `all`,
-  boosts.
+- Queries: terms, phrases with slop, prefixes, regex terms, `and`, `or`, `not`, field scoping, numeric
+  ranges, `all`, boosts.
 - Ranking: BM25 with `k1` and `b` per field, top-k by block-max WAND (disjunctions) and block-max
   conjunction, counting, sorting by a numeric field.
 - Updates: add, delete by external id, every document added with it, update; `refresh` for visibility in
@@ -29,7 +29,7 @@ Out, by decision:
   so far. An analysis stage when a consumer asks.
 - Dictionary segmentation (Thai, Lao, Khmer, Myanmar, Chinese, Japanese): such text is indexed by UAX
   #29 words, code points for ideographs, and a query still finds it as a phrase.
-- Fuzzy and regex queries: an automaton walked over the term dictionary, when a consumer asks.
+- Fuzzy queries: an edit-distance automaton walked over the term dictionary, when a consumer asks.
 - Highlighting, facets, aggregations, vectors, distribution.
 
 ## Index layout
@@ -37,8 +37,9 @@ Out, by decision:
 **Segments.** An index is a directory of immutable segments and a manifest naming the live ones. A
 writer buffers documents in memory and flushes them as a new segment; a delete marks a document in a
 per-segment deletion bitmap, written as a new generation; a commit writes the new files, syncs them,
-then replaces the manifest atomically (airlock). A reader opens one manifest and sees that snapshot
-until it reopens. A merge writes a new segment from several and commits a manifest that swaps them.
+then publishes the next generation's manifest atomically (airlock). A reader opens one manifest and sees
+that snapshot until it reopens. A merge writes a new segment from several and commits a manifest that
+swaps them.
 
 **A segment is one file**, `<segment>.seg`, written once in one pass: a header with its format version,
 its sections in a fixed order, then a table of each section's offset, length and CRC-32C, and a footer
@@ -49,9 +50,9 @@ bitmap, CRC-32C), since it changes while its segment does not. Segment numbers a
 
 | Section | Holds |
 |---|---|
-| postings | per term, its doc ids in blocks of 128, delta-coded and bit-packed as SIMD-BP128 lays them (four lanes, one `@Vector(4, u32)`: a target with 128-bit vectors does them at once, and every target writes the same bytes), a skip entry per block with its last doc id and its impacts: the competitive (term frequency, length) pairs, or past 8 of them the block's largest frequency and smallest length; then the term's positions (and offsets) per document |
+| postings | per term, its document frequency, its doc ids in blocks of 128, delta-coded and bit-packed as SIMD-BP128 lays them (four lanes, one `@Vector(4, u32)`: a target with 128-bit vectors does them at once, and every target writes the same bytes), a skip entry per block with its last doc id and its impacts: the competitive (term frequency, length) pairs, or past 8 of them the block's largest frequency and smallest length; then the term's positions (and offsets) per document |
 | store | stored fields in 16 KiB blocks compressed with warp's LZ4, then the blocks' table with a CRC-32C of its own |
-| terms | per field, an FST from term bytes to the term's postings address and document frequency |
+| terms | per field, an FST from term bytes to the term's place among them, and a table giving each place its postings' address and its positions' |
 | lengths | each document's length per text field (`u32`) and the field totals |
 | columns | numeric columns, bit-packed per block with each block's min and max |
 | ids | what the ids are, integers or texts; each document's id, a `u64`, or a text by its offsets in the texts end to end; each document added again with an id, paired with the one before it; external ids to doc ids (an FST) |
@@ -79,10 +80,10 @@ answers anything and holds those handles until it closes, so an open snapshot ne
 writer deletes a file only when none of the last `keep_commits` commits (2 by default) names it; a reader
 that still finds a file gone opens the newest manifest instead, up to `retries` times (`Busy` past
 them), and one whose listing of the directory saw no manifest, as a commit made meanwhile can cause,
-lists it again as many times before it is `NotFound`. In one process the writer and its readers hold the same segments through `aegis.Shared`. On
-Windows every open shares delete and the writer deletes with POSIX semantics, so a name goes at once
-while open handles stay valid; on a volume without them the name stays until the last handle closes,
-which is harmless since names are never reused.
+lists it again as many times before it is `NotFound`. In one process the writer and its readers hold the
+same segments through `aegis.Shared`. On Windows every open shares delete and the writer deletes with
+POSIX semantics, so a name goes at once while open handles stay valid; on a volume without them the name
+stays until the last handle closes, which is harmless since names are never reused.
 
 ## Queries
 
@@ -107,10 +108,10 @@ refused before any search.
 **Scoring** is Lucene's. A term scores BM25 with `idf = ln(1 + (N - df + 0.5) / (df + 0.5))` and
 `idf * f / (f + k1 * (1 - b + b * length / average))` (1.2 and 0.75 by default). A phrase matches its
 terms in order within `slop` extra positions and scores with its terms' idfs summed and a sloppy
-frequency, `1 / (1 + extra)` per match. Prefixes, ranges, `all` and a lone `not` score a constant 1 times
-their boost; `and` and `or` sum their matching children. The statistics are the whole snapshot's, read
-exactly from the segments, and count deleted documents until a merge drops them, so a merge can move
-scores although no live document changed.
+frequency, `1 / (1 + extra)` per match. Prefixes, regex terms, ranges, `all` and a lone `not` score a
+constant 1 times their boost; `and` and `or` sum their matching children. The statistics are the whole
+snapshot's, read exactly from the segments, and count deleted documents until a merge drops them, so a
+merge can move scores although no live document changed.
 
 **Block-max bounds come from impacts at query time.** A block stores only its competitive pairs; a query
 computes each block's bound from them with the snapshot's statistics, so the bound is exact for the
@@ -133,8 +134,8 @@ of a writer, is `StaleHit`, told by its `SegmentRef`. `stored` returns `Index(Do
 **The query language.** Clauses side by side all match (`AND` says the same), `OR` binds looser, `NOT x`
 or `-x` excludes, parentheses group. A word with no field searches the default fields, each through its
 own analysis: one term, or when it splits, the phrase of its parts. `field:word`, `field:(...)`,
-`"..."~slop`, `word*`, `/pattern/` with `\/` a slash, `field:[a TO b]` with `*` open, `field:5`, `*`, `^boost`, `\` escaping a byte. A
-query that does not read fails with a `Problem` at its byte.
+`"..."~slop`, `word*`, `/pattern/` with `\/` a slash, `field:[a TO b]` with `*` open, `field:5`, `*`,
+`^boost`, `\` escaping a byte. A query that does not read fails with a `QueryProblem` at its byte.
 
 ## Merges
 
@@ -153,9 +154,9 @@ whole segment.
 
 Every call that reads or writes takes `io` and is canceled at its reads and writes; a search also checks for
 a cancel every 64 postings blocks, every 8192 documents it collects and every 4096 steps through a
-segment's terms, and a merge every MiB written. Files are read positionally, never memory-mapped, so every wait is cancelable. There is no shared
-block cache: each iterator holds its current block in a buffer of its own, so concurrent searches share
-nothing mutable and take no lock. The sections read whole at open (terms, lengths, ids, columns) have their
+segment's terms, and a merge every MiB written. Files are read positionally, never memory-mapped, so
+every wait is cancelable. There is no shared block cache: each iterator holds its current block in a
+buffer of its own, so concurrent searches share nothing mutable and take no lock. The sections read whole at open (terms, lengths, ids, columns) have their
 CRC-32C checked then; postings, positions and stored blocks are read as needed, with structural checks on
 every read. One writer per directory; any number of readers, each a snapshot. Merging is never a thread of
 probe's.
@@ -170,7 +171,8 @@ checked before any read, so a doc id of one segment or snapshot never indexes an
 are `aegis.id.Id(Doc, u64)`, or `[]const u8` where the id field is one; a text's offsets are checked to
 rise inside their section when it is opened. A document past `Limits.document_bytes`, or a text id past
 `Limits.id_bytes`, is `FieldTooLong` before analysis. The parser bounds a query's clauses, each term of
-a phrase one, its depth and the memory its patterns take together, and a search bounds the terms a prefix or a regex expands to.
+a phrase one, its depth and the memory its patterns take together, and a search bounds the terms a
+prefix or a regex expands to.
 
 ## Proof
 
