@@ -215,6 +215,21 @@ test "with identifiers, the words are as without, each followed by its parts in 
     try shakedown.check(testing.allocator, {}, identifiersAgainstWords, .{ .seed = 0x6964656e, .cases = 3000 });
 }
 
+test "a letter with no case takes no capital from the acronym before it" {
+    // Hangul, 3 bytes a syllable, and Hebrew, 2 a letter.
+    try expectTokens(.words_and_identifiers, "KBS뉴스 LG전자 HTTPשרת", 64, &.{
+        .{ .term = "kbs뉴스", .position = 0, .start = 0, .end = 9 },
+        .{ .term = "lg전자", .position = 1, .start = 10, .end = 18 },
+        .{ .term = "httpשרת", .position = 2, .start = 19, .end = 29 },
+    });
+    // A capital after one still begins a part.
+    try expectTokens(.words_and_identifiers, "뉴스KBS", 64, &.{
+        .{ .term = "뉴스kbs", .position = 0, .start = 0, .end = 9 },
+        .{ .term = "뉴스", .position = 0, .start = 0, .end = 6 },
+        .{ .term = "kbs", .position = 1, .start = 6, .end = 9 },
+    });
+}
+
 fn partsCoverTheirClasses(_: void, case: *shakedown.Case) anyerror!void {
     const s = case.source;
     var buffer: [64]u8 = undefined;

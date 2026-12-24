@@ -3,12 +3,14 @@
 //! is `std`, `mem` and `eql` (UAX #29 keeps each as one word).
 //!
 //! A part is a run of letters, digits and marks (by General_Category), cut
-//! where the case turns: before an uppercase letter that follows a lowercase
+//! where the case turns: before an uppercase letter that follows another
 //! letter or a digit (`utf8Decoder` is `utf8` and `Decoder`), and before
 //! the last of a run of uppercase letters when a lowercase one follows it
-//! (`HTTPServer` is `HTTP` and `Server`). Anything else (`_`, `.`, `'`, `:`
-//! and every other punctuation mark or symbol) is between parts. A digit
-//! after a letter stays in its part, as does a mark after anything.
+//! (`HTTPServer` is `HTTP` and `Server`). A letter of a script with no case
+//! begins no part after a capital, so `KBS뉴스` is one part. Anything else
+//! (`_`, `.`, `'`, `:` and every other punctuation mark or symbol) is
+//! between parts. A digit after a letter stays in its part, as does a mark
+//! after anything.
 //!
 //! This file is internal. `probe.zig` is the package.
 const xenoglyph = @import("xenoglyph");
@@ -19,12 +21,13 @@ pub const Part = struct {
     end: u32,
 };
 
-const Kind = enum { upper, lower, number, mark, between };
+const Kind = enum { upper, lower, caseless, number, mark, between };
 
 fn kindOf(cp: u21) Kind {
     return switch (xenoglyph.generalCategory(cp)) {
         .uppercase_letter, .titlecase_letter => .upper,
-        .lowercase_letter, .modifier_letter, .other_letter => .lower,
+        .lowercase_letter => .lower,
+        .modifier_letter, .other_letter => .caseless,
         .decimal_number, .letter_number, .other_number => .number,
         .nonspacing_mark, .spacing_mark, .enclosing_mark => .mark,
         else => .between,
@@ -57,7 +60,7 @@ pub const Parts = struct {
         const start = at;
         const first = xenoglyph.utf8.decode(p.word[at..]);
         var last: Kind = switch (kindOf(first.code_point)) {
-            .mark => .lower,
+            .mark => .caseless,
             else => |k| k,
         };
         at += first.len;
@@ -68,10 +71,10 @@ pub const Parts = struct {
                 .between => break,
                 .mark => {},
                 .upper => {
-                    if (last == .lower or last == .number) break;
-                    if (last == .upper and kindAfter(p.word, at + d.len) == .lower) break;
+                    if (last != .upper) break;
+                    if (kindAfter(p.word, at + d.len) == .lower) break;
                 },
-                .lower, .number => {},
+                .lower, .caseless, .number => {},
             }
             if (kind != .mark) last = kind;
             at += d.len;
