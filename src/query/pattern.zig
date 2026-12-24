@@ -38,17 +38,16 @@ pub const Prepared = struct { source: []const u8, bytes: u64 };
 /// where it does not compile. It is compiled to know so, on memory of `gpa`
 /// that is freed before this returns.
 pub fn prepare(arena: Allocator, gpa: Allocator, pattern: []const u8, fold: bool) error{ Invalid, OutOfMemory }!Prepared {
-    // An arena, as a search compiles on one: what it comes to is what the
-    // compiled pattern takes there.
     var scratch: std.heap.ArenaAllocator = .init(gpa);
     defer scratch.deinit();
     const source = if (fold) try folded(scratch.allocator(), pattern) else pattern;
     const o = options(fold);
-    const re = spectra.Regex.compile(scratch.allocator(), source, o) catch |err| return switch (err) {
+    var re = spectra.Regex.compile(gpa, source, o) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.Invalid, error.Unsupported, error.TooLarge => error.Invalid,
     };
-    const compiled: u64 = scratch.queryCapacity();
+    defer re.deinit();
+    const compiled: u64 = re.patternBytes();
     const steps: u64 = if (re.automaton() != null) o.limits.lazy_dfa.raw() else 0;
     return .{ .source = try arena.dupe(u8, source), .bytes = compiled + steps + re.cacheBytes() };
 }
