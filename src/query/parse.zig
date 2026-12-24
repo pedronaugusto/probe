@@ -33,10 +33,12 @@
 //!
 //! The text is `input.Untrusted`. What does not read is `error.Invalid`,
 //! a query past `Limits.clauses` (its nodes, a phrase as many as its terms)
-//! `error.TooManyClauses` and past `Limits.depth` `error.TooDeep`, each
-//! with `Diagnostics` at the byte it is found at; the reader nests no deeper
-//! than `Limits.depth`. A query with no clause left (empty, or words that
-//! analyze to nothing) matches nothing.
+//! `error.TooManyClauses`, one whose patterns together pass
+//! `Limits.pattern_bytes` `error.TooManyPatterns`, checked as each is
+//! compiled, and past `Limits.depth` `error.TooDeep`, each with
+//! `Diagnostics` at the byte it is found at; the reader nests no deeper than
+//! `Limits.depth`. A query with no clause left (empty, or words that analyze
+//! to nothing) matches nothing.
 //!
 //! This file is internal. `probe.zig` is the package.
 const std = @import("std");
@@ -51,7 +53,7 @@ const pattern = @import("pattern.zig");
 const Allocator = std.mem.Allocator;
 const Node = Tree.Node;
 
-pub const Error = error{ Invalid, TooManyClauses, TooDeep, OutOfMemory };
+pub const Error = error{ Invalid, TooManyClauses, TooManyPatterns, TooDeep, OutOfMemory };
 
 /// Why a query does not read.
 pub const Problem = enum {
@@ -73,6 +75,9 @@ pub const Problem = enum {
     /// A `/pattern/` that is not closed or does not compile.
     invalid_pattern,
     too_many_clauses,
+    /// A `/pattern/` whose search and those before it would take more than
+    /// `Limits.pattern_bytes`.
+    too_many_patterns,
     too_deep,
 };
 
@@ -109,6 +114,7 @@ fn read(c: Context, text: []const u8) Error!Tree {
     const arena = tree.arena.allocator();
     var p: Parser = .{
         .arena = arena,
+        .gpa = c.gpa,
         .schema = c.schema,
         .limits = c.options.limits,
         .diagnostics = c.options.diagnostics,
@@ -125,6 +131,7 @@ fn read(c: Context, text: []const u8) Error!Tree {
     }
     Tree.check(&tree.root, c.schema, c.options.limits) catch |err| return switch (err) {
         error.TooManyClauses => p.fail(0, .too_many_clauses, error.TooManyClauses),
+        error.TooManyPatterns => p.fail(0, .too_many_patterns, error.TooManyPatterns),
         error.TooDeep => p.fail(0, .too_deep, error.TooDeep),
         error.Invalid => aegis.assert.never("the parser builds only trees of its schema"),
     };
@@ -133,6 +140,8 @@ fn read(c: Context, text: []const u8) Error!Tree {
 
 const Parser = struct {
     arena: Allocator,
+    /// What is not kept is taken from it and freed.
+    gpa: Allocator,
     schema: []const Schema.Field,
     limits: Limits,
     diagnostics: ?*Diagnostics,
@@ -145,6 +154,7 @@ const Parser = struct {
     /// The field a group is scoped to, if any.
     scope: ?u32 = null,
     clauses: u32 = 0,
+    pattern_bytes: u64 = 0,
     depth: u32 = 0,
 
     fn fail(p: *Parser, offset: usize, problem: Problem, err: Error) Error {
@@ -530,11 +540,13 @@ const Parser = struct {
         const kind = p.schema[place].kind;
         if (kind == .numeric) return p.fail(at, .wrong_kind, error.Invalid);
         const fold = kind == .text;
-        const source = pattern.prepare(p.arena, text, fold) catch |err| switch (err) {
+        const prepared = pattern.prepare(p.arena, p.gpa, text, fold) catch |err| switch (err) {
             error.Invalid => return p.fail(at, .invalid_pattern, error.Invalid),
             error.OutOfMemory => return error.OutOfMemory,
         };
-        return try p.node(.{ .regex = .{ .field = place, .pattern = source, .fold = fold } });
+        p.pattern_bytes += prepared.bytes;
+        if (p.pattern_bytes > p.limits.pattern_bytes) return p.fail(at, .too_many_patterns, error.TooManyPatterns);
+        return try p.node(.{ .regex = .{ .field = place, .pattern = prepared.source, .fold = fold, .bytes = prepared.bytes } });
     }
 
     /// `[a TO b]` in the numeric field at `place`.
@@ -583,25 +595,26 @@ const Parser = struct {
 /// keyword's bytes, a numeric field's one value; null when it analyzes to
 /// nothing. The query builders build words with it. Nothing of `text` is
 /// kept, here and in the two below.
-pub fn wordClause(arena: Allocator, schema: []const Schema.Field, limits: Limits, place: u32, text: []const u8, prefix: bool) Error!?Node {
+pub fn wordClause(arena: *std.heap.ArenaAllocator, schema: []const Schema.Field, limits: Limits, place: u32, text: []const u8, prefix: bool) Error!?Node {
     var p = try builder(arena, schema, limits, text);
     return p.valueIn(place, .{ .bytes = p.text, .prefix = prefix, .escaped = false }, 0);
 }
 
 /// What `parse` builds for `/pattern/` in the field at `place`.
-pub fn patternClause(arena: Allocator, schema: []const Schema.Field, limits: Limits, place: u32, text: []const u8) Error!?Node {
+pub fn patternClause(arena: *std.heap.ArenaAllocator, schema: []const Schema.Field, limits: Limits, place: u32, text: []const u8) Error!?Node {
     var p = try builder(arena, schema, limits, text);
     return p.patternOf(place, p.text, 0);
 }
 
 /// What `parse` builds for a quoted phrase in the field at `place`.
-pub fn phraseClause(arena: Allocator, schema: []const Schema.Field, limits: Limits, place: u32, text: []const u8, slop: u32) Error!?Node {
+pub fn phraseClause(arena: *std.heap.ArenaAllocator, schema: []const Schema.Field, limits: Limits, place: u32, text: []const u8, slop: u32) Error!?Node {
     var p = try builder(arena, schema, limits, text);
     return p.phraseOf(place, p.text, slop, 0);
 }
 
 /// A parser that builds clauses of a copy of `text` on `arena`, as `parse`
 /// builds them of bytes it gathered there: a clause may hold them.
-fn builder(arena: Allocator, schema: []const Schema.Field, limits: Limits, text: []const u8) Allocator.Error!Parser {
-    return .{ .arena = arena, .schema = schema, .limits = limits, .diagnostics = null, .text = try arena.dupe(u8, text), .term = try arena.alloc(u8, words.foldBytes(text.len)), .defaults = &.{} };
+fn builder(arena: *std.heap.ArenaAllocator, schema: []const Schema.Field, limits: Limits, text: []const u8) Allocator.Error!Parser {
+    const a = arena.allocator();
+    return .{ .arena = a, .gpa = arena.child_allocator, .schema = schema, .limits = limits, .diagnostics = null, .text = try a.dupe(u8, text), .term = try a.alloc(u8, words.foldBytes(text.len)), .defaults = &.{} };
 }

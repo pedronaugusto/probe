@@ -22,5 +22,10 @@ expansions: u32 = 1024,
 /// The most clauses a query holds (`error.TooManyClauses`), each term of a
 /// phrase one.
 clauses: u32 = 1024,
+/// The most memory a query's regex terms take together while it is searched
+/// (`error.TooManyPatterns` past it, when it is read or built): each pattern
+/// compiled, and the stores its search may use, some 7 MiB for an ordinary
+/// one and more for one with large counts.
+pattern_bytes: u32 = 256 * 1024 * 1024,
 /// The deepest a query nests (`error.TooDeep`).
 depth: u16 = 64,

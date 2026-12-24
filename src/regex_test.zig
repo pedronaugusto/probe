@@ -3,11 +3,13 @@
 //! term indexed from `ÉCOLE` is found by `/école/` and `/ÉCOLE/` alike, a
 //! Greek or Cyrillic word by either case, `ß` as the `ss` it folds to and a
 //! fullwidth word as its ASCII; on a keyword field it reads the bytes as
-//! they are. A pattern that does not read is `invalid_pattern`, and one
-//! built in code finds what its text finds.
+//! they are. A pattern that does not read is `invalid_pattern`, one built in
+//! code finds what its text finds, and a query's patterns are held to a
+//! limit together.
 const std = @import("std");
 const aegis = @import("aegis");
 const probe = @import("probe.zig");
+const shakedown = @import("shakedown");
 
 const testing = std.testing;
 const expect = @import("shakedown").expect;
@@ -122,6 +124,40 @@ test "a pattern that does not read, or on a numeric field, is refused where it s
         try expect.equal(case[1], diagnostics.problem);
         try expect.equal(case[2], diagnostics.offset);
     }
+}
+
+test "a query keeps its patterns' sources, not what they compile to" {
+    const one = "code:/(a{99}){30}/ ";
+    const text: [20][one.len]u8 = @splat(one.*);
+    var counted: shakedown.alloc.Counting = .init(testing.allocator);
+    // What a search of them would take is not what is asked here.
+    const limits: probe.Limits = .{ .pattern_bytes = std.math.maxInt(u32) };
+    var q = try Index.Query.parse(counted.allocator(), std.mem.sliceAsBytes(&text), .{ .limits = limits });
+    defer q.deinit();
+    // Three thousand states each, where the tree and its text are kilobytes.
+    try testing.expect(counted.live_bytes < 256 * 1024);
+}
+
+test "a query's patterns are held to a limit together, read or built" {
+    var one = try Index.Query.parse(testing.allocator, "code:/a.*/", .{});
+    defer one.deinit();
+    const each: u32 = @intCast(one.tree.root.regex.bytes);
+    const limits: probe.Limits = .{ .pattern_bytes = 2 * each };
+    var two = try Index.Query.parse(testing.allocator, "code:/a.*/ code:/a.*/", .{ .limits = limits });
+    two.deinit();
+    var diagnostics: probe.QueryDiagnostics = .{};
+    try expect.failure(error.TooManyPatterns, Index.Query.parse(testing.allocator, "code:/a.*/ code:/a.*/ code:/a.*/", .{ .limits = limits, .diagnostics = &diagnostics }));
+    try expect.equal(probe.QueryProblem.too_many_patterns, diagnostics.problem);
+    try expect.equal(@as(usize, 27), diagnostics.offset);
+    var b: Index.Query.Builder = .init(testing.allocator);
+    defer b.deinit();
+    b.limits = limits;
+    const clause = try b.regex(.code, "a.*");
+    try expect.failure(error.TooManyPatterns, b.build(try b.@"and"(&.{ clause, clause, clause })));
+    var built = try b.build(try b.@"and"(&.{ clause, clause }));
+    defer built.deinit();
+    b.limits = .{ .pattern_bytes = each - 1 };
+    try expect.failure(error.TooManyPatterns, b.regex(.code, "a.*"));
 }
 
 test "a pattern built in code finds what its text finds" {

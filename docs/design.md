@@ -99,7 +99,10 @@ or once its store gives up, the walk prunes nothing and takes each term by a who
 terms are always those the pattern matches whole. On a text field the pattern's literals are folded as the field folds its terms (NFKC_Casefold,
 which spectra's case-insensitive mode alone does not give: `ß` and `ss`, ligatures, fullwidth forms) and
 it matches case-insensitive; on a keyword field it reads bytes as they are. A pattern is compiled once
-per search. Its syntax is Rust regex's, which has no lookaround.
+per search. Its syntax is Rust regex's, which has no lookaround. A query keeps each pattern's source and
+the memory a search of it takes, measured by compiling it once as the query is read or built; together
+they are held to `Limits.pattern_bytes` (`TooManyPatterns` past it), so a short query of large patterns is
+refused before any search.
 
 **Scoring** is Lucene's. A term scores BM25 with `idf = ln(1 + (N - df + 0.5) / (df + 0.5))` and
 `idf * f / (f + k1 * (1 - b + b * length / average))` (1.2 and 0.75 by default). A phrase matches its
@@ -149,8 +152,8 @@ whole segment.
 ## Io, memory, cancellation
 
 Every call that reads or writes takes `io` and is canceled at its reads and writes; a search also checks for
-a cancel every 64 postings blocks and every 4096 steps through a segment's terms, and a merge every MiB
-written. Files are read positionally, never memory-mapped, so every wait is cancelable. There is no shared
+a cancel every 64 postings blocks, every 8192 documents it collects and every 4096 steps through a
+segment's terms, and a merge every MiB written. Files are read positionally, never memory-mapped, so every wait is cancelable. There is no shared
 block cache: each iterator holds its current block in a buffer of its own, so concurrent searches share
 nothing mutable and take no lock. The sections read whole at open (terms, lengths, ids, columns) have their
 CRC-32C checked then; postings, positions and stored blocks are read as needed, with structural checks on
@@ -167,7 +170,7 @@ checked before any read, so a doc id of one segment or snapshot never indexes an
 are `aegis.id.Id(Doc, u64)`, or `[]const u8` where the id field is one; a text's offsets are checked to
 rise inside their section when it is opened. A document past `Limits.document_bytes`, or a text id past
 `Limits.id_bytes`, is `FieldTooLong` before analysis. The parser bounds a query's clauses, each term of
-a phrase one, and its depth, and a search bounds the terms a prefix or a regex expands to.
+a phrase one, its depth and the memory its patterns take together, and a search bounds the terms a prefix or a regex expands to.
 
 ## Proof
 

@@ -10,6 +10,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A document's id may be a text: `.id = .path` names any `[]const u8` field, and `probe.Id(Doc)` is then `[]const u8`, so `w.delete("notes/old.md")` deletes by it. A text id is held whole at any length up to `Limits.id_bytes` (4096, `FieldTooLong` past it), however its field is indexed; declare the field `.keyword` too to search by it. `add` and `update` copy the id, and a hit's lives until `Hits.deinit`, after the reader too.
 - `Limits.id_bytes`, the longest text id.
+- `Limits.pattern_bytes` (256 MiB), the most memory a query's regex terms take together while it is searched: a query past it is `TooManyPatterns`, read or built, and `QueryProblem.too_many_patterns` says at which.
 
 ### Breaking
 
@@ -20,6 +21,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `QueryDiagnostic` is `QueryDiagnostics`, and `Query.ParseOptions.diagnostic` is `diagnostics`.
 - `OpenDiagnostics.mismatch.what` gains `id`, the ids' kind as recorded and as asked: a switch over it needs an arm.
 - An index is opened with the `Limits.document_bytes` it was written with, as with its `term_bytes`: another is `SchemaMismatch`, and `OpenDiagnostics.mismatch.what` gains `document_bytes`, as recorded and as asked. To change the limit, build the index again.
+- `QueryParseError` and the errors of `Query.Builder.build` gain `TooManyPatterns`, and `QueryProblem` gains `too_many_patterns`: a switch over them needs an arm.
 - `OpenError` gains `VersionTooOld`, an index written before format 2, to be built again.
 - Segments and manifests are format 2, which records what the documents' ids are and the `Limits.document_bytes` the index was written with; an index of 0.1 is refused as `VersionTooOld` and is built again.
 - `probe.Id(Doc)` reads the type of `Doc`'s id field, so that field is declared `aegis.id.Id(Doc, u64)`, `u64` or `[]const u8`, not `probe.Id(Doc)`.
@@ -45,6 +47,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `.words_and_identifiers` keeps an acronym whole before letters of a script with no case: `KBS뉴스` is one word, not also `kb` and `s뉴스`. Text of such words is indexed again to be found by the new terms.
 - A phrase over a term with many positions reads each byte of them about once from a committed segment, where it read about 1.9 KB for every 128.
 - `openReader` and `reopen` of an index whose writer commits while the directory is listed find a commit, where they could be `NotFound`.
+- A query with regex terms keeps their patterns, not the automata they were compiled to when it was read.
 - `add`, `delete` and `update` are done whole or not at all: one that runs out of memory holds nothing of its document and deletes nothing. A document that fills the buffer is held whether its segment can be closed at once or not; the next call closes it.
 
 ## [0.1.1] - 2026-12-20

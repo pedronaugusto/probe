@@ -492,26 +492,28 @@ pub fn Index(comptime Doc: type) type {
                 /// are; nothing when it analyzes to nothing.
                 pub fn term(b: *Builder, comptime field: Field, text: []const u8) QueryParseError!Clause {
                     comptime notNumeric(field);
-                    return b.clauseOf(try query.parse.wordClause(b.arena.allocator(), fields, b.limits, placeOf(field), text, false));
+                    return b.clauseOf(try query.parse.wordClause(&b.arena, fields, b.limits, placeOf(field), text, false));
                 }
 
                 pub fn phrase(b: *Builder, comptime field: Field, text: []const u8, slop: u32) QueryParseError!Clause {
                     comptime notNumeric(field);
-                    return b.clauseOf(try query.parse.phraseClause(b.arena.allocator(), fields, b.limits, placeOf(field), text, slop));
+                    return b.clauseOf(try query.parse.phraseClause(&b.arena, fields, b.limits, placeOf(field), text, slop));
                 }
 
                 pub fn prefix(b: *Builder, comptime field: Field, text: []const u8) QueryParseError!Clause {
                     comptime notNumeric(field);
-                    return b.clauseOf(try query.parse.wordClause(b.arena.allocator(), fields, b.limits, placeOf(field), text, true));
+                    return b.clauseOf(try query.parse.wordClause(&b.arena, fields, b.limits, placeOf(field), text, true));
                 }
 
                 /// The documents holding a term of `field` that `pattern`
                 /// matches whole, as `/pattern/` reads: folded and
                 /// case-insensitive on a text field, bytes as they are on a
-                /// keyword field. `error.Invalid` where it does not compile.
+                /// keyword field. `error.Invalid` where it does not compile,
+                /// and `error.TooManyPatterns` where it alone passes
+                /// `Limits.pattern_bytes`; `build` checks them together.
                 pub fn regex(b: *Builder, comptime field: Field, pattern: []const u8) QueryParseError!Clause {
                     comptime notNumeric(field);
-                    return b.clauseOf(try query.parse.patternClause(b.arena.allocator(), fields, b.limits, placeOf(field), pattern));
+                    return b.clauseOf(try query.parse.patternClause(&b.arena, fields, b.limits, placeOf(field), pattern));
                 }
 
                 /// The documents whose `field` lies from `min` to `max`,

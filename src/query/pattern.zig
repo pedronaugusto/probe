@@ -29,17 +29,28 @@ pub fn options(fold: bool) spectra.Regex.Options {
     return .{ .syntax = .{ .case_insensitive = fold } };
 }
 
-/// `pattern` as a regex term query reads it, on `arena`: folded for a text
-/// field (`fold`), as it is for a keyword field. `error.Invalid` where it
-/// does not compile.
-pub fn prepare(arena: Allocator, pattern: []const u8, fold: bool) error{ Invalid, OutOfMemory }![]const u8 {
-    const source = if (fold) try folded(arena, pattern) else try arena.dupe(u8, pattern);
-    var re = spectra.Regex.compile(arena, source, options(fold)) catch |err| return switch (err) {
+/// A pattern a query holds: its source, and about how much memory a search
+/// of it takes, every store it may use counted.
+pub const Prepared = struct { source: []const u8, bytes: u64 };
+
+/// `pattern` as a regex term query reads it, its source on `arena`: folded
+/// for a text field (`fold`), as it is for a keyword field. `error.Invalid`
+/// where it does not compile. It is compiled to know so, on memory of `gpa`
+/// that is freed before this returns.
+pub fn prepare(arena: Allocator, gpa: Allocator, pattern: []const u8, fold: bool) error{ Invalid, OutOfMemory }!Prepared {
+    // An arena, as a search compiles on one: what it comes to is what the
+    // compiled pattern takes there.
+    var scratch: std.heap.ArenaAllocator = .init(gpa);
+    defer scratch.deinit();
+    const source = if (fold) try folded(scratch.allocator(), pattern) else pattern;
+    const o = options(fold);
+    const re = spectra.Regex.compile(scratch.allocator(), source, o) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.Invalid, error.Unsupported, error.TooLarge => error.Invalid,
     };
-    defer re.deinit();
-    return source;
+    const compiled: u64 = scratch.queryCapacity();
+    const steps: u64 = if (re.automaton() != null) o.limits.lazy_dfa.raw() else 0;
+    return .{ .source = try arena.dupe(u8, source), .bytes = compiled + steps + re.cacheBytes() };
 }
 
 /// A unit this long takes no more characters, so a fold's buffer holds what
@@ -212,7 +223,7 @@ test "a folded pattern compiles; one that does not read is refused" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    for ([_][]const u8{ "straße", "x\u{A0}y", "a\u{AD}+", "ＡＢ+", "ΣΟΦΙΑ.*" }) |p| _ = try prepare(a, p, true);
-    try expect.failure(error.Invalid, prepare(a, "a(b", true));
-    try expect.failure(error.Invalid, prepare(a, "[z-a]", false));
+    for ([_][]const u8{ "straße", "x\u{A0}y", "a\u{AD}+", "ＡＢ+", "ΣΟΦΙΑ.*" }) |p| _ = try prepare(a, std.testing.allocator, p, true);
+    try expect.failure(error.Invalid, prepare(a, std.testing.allocator, "a(b", true));
+    try expect.failure(error.Invalid, prepare(a, std.testing.allocator, "[z-a]", false));
 }

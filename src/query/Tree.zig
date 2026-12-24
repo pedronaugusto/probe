@@ -60,11 +60,13 @@ pub const Term = struct {
 };
 
 /// A regex term query: `pattern` as `pattern.prepare` made it, read
-/// case-insensitive where `fold` (a text field's).
+/// case-insensitive where `fold` (a text field's), and the `bytes` it found a
+/// search of it takes.
 pub const Regex = struct {
     field: u32,
     pattern: []const u8,
     fold: bool,
+    bytes: u64 = 0,
 };
 
 /// Terms of a text field that keeps positions, each with its position in
@@ -98,26 +100,33 @@ pub fn deinit(t: *Tree) void {
     t.* = undefined;
 }
 
-pub const CheckError = error{ Invalid, TooManyClauses, TooDeep };
+pub const CheckError = error{ Invalid, TooManyClauses, TooManyPatterns, TooDeep };
 
 /// Whether `node` is a query of `schema` within `limits`: each node of a
 /// field of its kind (a phrase's field keeping positions), a phrase's
 /// positions rising, a boost finite and not below 0, its clauses (every
-/// node, a phrase as many as its terms) at most `limits.clauses` and its
-/// depth at most `limits.depth`.
+/// node, a phrase as many as its terms) at most `limits.clauses`, its
+/// patterns' bytes together at most `limits.pattern_bytes` and its depth at
+/// most `limits.depth`.
 pub fn check(node: *const Node, schema: []const Schema.Field, limits: Limits) CheckError!void {
-    var clauses: u32 = 0;
-    try checkAt(node, schema, limits, &clauses, 1);
+    var held: Held = .{};
+    try checkAt(node, schema, limits, &held, 1);
 }
 
-fn checkAt(node: *const Node, schema: []const Schema.Field, limits: Limits, clauses: *u32, depth: u32) CheckError!void {
+/// What the nodes checked so far come to.
+const Held = struct {
+    clauses: u32 = 0,
+    pattern_bytes: u64 = 0,
+};
+
+fn checkAt(node: *const Node, schema: []const Schema.Field, limits: Limits, held: *Held, depth: u32) CheckError!void {
     if (depth > limits.depth) return error.TooDeep;
     const own: usize = switch (node.*) {
         .phrase => |p| @max(p.terms.len, 1),
         else => 1,
     };
-    if (own > limits.clauses - clauses.*) return error.TooManyClauses;
-    clauses.* += @intCast(own);
+    if (own > limits.clauses - held.clauses) return error.TooManyClauses;
+    held.clauses += @intCast(own);
     switch (node.*) {
         .term, .prefix => |t| {
             const kind = (try fieldOf(schema, t.field)).kind;
@@ -134,14 +143,16 @@ fn checkAt(node: *const Node, schema: []const Schema.Field, limits: Limits, clau
         .regex => |r| {
             const kind = (try fieldOf(schema, r.field)).kind;
             if (kind == .numeric or r.fold != (kind == .text)) return error.Invalid;
+            if (r.bytes > limits.pattern_bytes - held.pattern_bytes) return error.TooManyPatterns;
+            held.pattern_bytes += r.bytes;
         },
         .range => |r| if ((try fieldOf(schema, r.field)).kind != .numeric) return error.Invalid,
         .all, .none => {},
-        .@"and", .@"or" => |children| for (children) |*c| try checkAt(c, schema, limits, clauses, depth + 1),
-        .not => |child| try checkAt(child, schema, limits, clauses, depth + 1),
+        .@"and", .@"or" => |children| for (children) |*c| try checkAt(c, schema, limits, held, depth + 1),
+        .not => |child| try checkAt(child, schema, limits, held, depth + 1),
         .boost => |b| {
             if (!std.math.isFinite(b.by) or b.by < 0) return error.Invalid;
-            try checkAt(b.node, schema, limits, clauses, depth + 1);
+            try checkAt(b.node, schema, limits, held, depth + 1);
         },
     }
 }
