@@ -21,9 +21,12 @@
 //! through a window of its own. It goes forward only: `enter` moves to a
 //! postings block's chunk, `skip` passes a document's positions, `next`
 //! gives the next one of the document. A full group is passed by its bits
-//! bytes without unpacking. What it reads is checked: positions and offsets
-//! stay in `u32`, the lengths end where their length says, every length
-//! stays inside the bytes. Bytes that break a rule are `error.Corrupt`.
+//! bytes without unpacking. Each stream's length is known from its bits
+//! byte and the reader asks its window for no more, so the window is filled
+//! once for as many groups as it holds. What it reads is checked: positions
+//! and offsets stay in `u32`, the lengths end where their length says, every
+//! length stays inside the bytes. Bytes that break a rule are
+//! `error.Corrupt`.
 //!
 //! This file is internal. `probe.zig` is the package.
 const std = @import("std");
@@ -40,9 +43,13 @@ const group_len = bitpack.block_len;
 
 pub const Error = source_mod.Error;
 
-/// The longest a group is: three packed streams, or a short group's
-/// varints, three of at most five bytes for each token.
-const max_group_bytes = @max(3 * (1 + bitpack.max_block_bytes), (group_len - 1) * 3 * 5);
+/// The longest a short group is: three varints of at most five bytes for
+/// each token.
+const max_tail_bytes = (group_len - 1) * 3 * 5;
+
+/// A reader's window over the groups: a short group, or a packed stream and
+/// its bits byte.
+const group_window = @max(max_tail_bytes, 1 + bitpack.max_block_bytes);
 
 /// A reader's window over the chunk lengths.
 const length_window = 256;
@@ -142,7 +149,7 @@ pub const Reader = struct {
     lengths: Window,
     data: Window,
     length_buffer: [length_window]u8 = undefined,
-    data_buffer: [max_group_bytes]u8 = undefined,
+    data_buffer: [group_window]u8 = undefined,
     offsets: bool,
     blocks: u32,
     /// The chunks entered so far, where the next chunk's length is read and
@@ -253,25 +260,19 @@ pub const Reader = struct {
         return .{ .position = r.position, .start = r.start, .end = end };
     }
 
-    /// The bytes from where the reader stands in its chunk, up to a group's
-    /// longest.
-    fn groupBytes(r: *Reader) Error![]const u8 {
-        return r.data.upTo(&r.data_buffer, r.chunk_at, max_group_bytes, r.chunk_end);
-    }
-
     /// Reads the chunk's next group.
     fn load(r: *Reader) Error!void {
         if (r.left == 0) return error.Corrupt;
-        const bytes = try r.groupBytes();
-        var at: usize = 0;
         if (r.left >= group_len) {
-            try unpack(bytes, &at, &r.group.gaps);
+            try r.unpackStream(&r.group.gaps);
             if (r.offsets) {
-                try unpack(bytes, &at, &r.group.starts);
-                try unpack(bytes, &at, &r.group.lengths);
+                try r.unpackStream(&r.group.starts);
+                try r.unpackStream(&r.group.lengths);
             }
             r.group_count = group_len;
         } else {
+            const bytes = try r.data.upTo(&r.data_buffer, r.chunk_at, max_tail_bytes, r.chunk_end);
+            var at: usize = 0;
             const n: usize = @intCast(r.left);
             for (0..n) |i| {
                 r.group.gaps[i] = @intCast(try varint.readAtMost(bytes, &at, std.math.maxInt(u32)));
@@ -281,24 +282,37 @@ pub const Reader = struct {
                 }
             }
             r.group_count = n;
+            r.chunk_at += at;
         }
-        r.chunk_at += at;
         r.left -= r.group_count;
         r.group_index = 0;
         try r.endsWhole();
     }
 
     fn passGroup(r: *Reader) Error!void {
-        const bytes = try r.groupBytes();
-        var at: usize = 0;
-        try passStream(bytes, &at);
-        if (r.offsets) {
-            try passStream(bytes, &at);
-            try passStream(bytes, &at);
-        }
-        r.chunk_at += at;
+        const streams: usize = if (r.offsets) 3 else 1;
+        for (0..streams) |_| r.chunk_at += 1 + bitpack.packedBytes(try r.streamBits());
         r.left -= group_len;
         try r.endsWhole();
+    }
+
+    /// Unpacks the stream the reader stands at, and moves past it.
+    fn unpackStream(r: *Reader, out: *[group_len]u32) Error!void {
+        const bits = try r.streamBits();
+        const n = 1 + bitpack.packedBytes(bits);
+        const bytes = try r.data.bytes(&r.data_buffer, r.chunk_at, n);
+        bitpack.unpack(bytes[1..], bits, out);
+        r.chunk_at += n;
+    }
+
+    /// The bits byte of the stream the reader stands at, whose packed bytes
+    /// lie inside the chunk.
+    fn streamBits(r: *Reader) Error!bitpack.Bits {
+        const byte = try r.data.upTo(&r.data_buffer, r.chunk_at, 1, r.chunk_end);
+        if (byte.len == 0 or byte[0] > bitpack.max_bits) return error.Corrupt;
+        const bits: bitpack.Bits = @intCast(byte[0]);
+        if (bitpack.packedBytes(bits) > r.chunk_end - r.chunk_at - 1) return error.Corrupt;
+        return bits;
     }
 
     /// A chunk read to its last token is read to its last byte.
@@ -306,26 +320,3 @@ pub const Reader = struct {
         if (r.left == 0 and r.chunk_at != r.chunk_end) return error.Corrupt;
     }
 };
-
-fn unpack(bytes: []const u8, at: *usize, out: *[group_len]u32) Error!void {
-    const n = try streamBytes(bytes, at);
-    bitpack.unpack(bytes[at.*..][0..n.bytes], n.bits, out);
-    at.* += n.bytes;
-}
-
-fn passStream(bytes: []const u8, at: *usize) Error!void {
-    // `streamBytes` moves `at` past the bits byte first, so its result is
-    // added after it returns.
-    const stream = try streamBytes(bytes, at);
-    at.* += stream.bytes;
-}
-
-fn streamBytes(bytes: []const u8, at: *usize) Error!struct { bits: bitpack.Bits, bytes: usize } {
-    if (at.* >= bytes.len) return error.Corrupt;
-    const bits = bytes[at.*];
-    at.* += 1;
-    if (bits > bitpack.max_bits) return error.Corrupt;
-    const n = bitpack.packedBytes(@intCast(bits));
-    if (n > bytes.len - at.*) return error.Corrupt;
-    return .{ .bits = @intCast(bits), .bytes = n };
-}

@@ -43,6 +43,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Query.Builder`'s `term`, `prefix` and `phrase` copy the text given for a keyword field, as for a text field: it need not outlive the call.
 - A prefix of a text field whose word folds to nothing (an invisible blank, U+3164, before the `*`) matches nothing, as the word does, where it matched every document with a term in the field.
 - `.words_and_identifiers` keeps an acronym whole before letters of a script with no case: `KBS뉴스` is one word, not also `kb` and `s뉴스`. Text of such words is indexed again to be found by the new terms.
+- A phrase over a term with many positions reads each byte of them about once from a committed segment, where it read about 1.9 KB for every 128.
 - `add`, `delete` and `update` are done whole or not at all: one that runs out of memory holds nothing of its document and deletes nothing. A document that fills the buffer is held whether its segment can be closed at once or not; the next call closes it.
 
 ## [0.1.1] - 2026-12-20

@@ -116,6 +116,51 @@ test "a whole group passed unread moves past its bytes, its bits byte included" 
     try expect.equal(null, try r.next());
 }
 
+/// `testing.io`, counting its positional reads.
+const Reads = struct {
+    var count: usize = 0;
+    var vtable: std.Io.VTable = undefined;
+
+    fn start() std.Io {
+        count = 0;
+        vtable = io.vtable.*;
+        vtable.fileReadPositional = read;
+        return .{ .userdata = io.userdata, .vtable = &vtable };
+    }
+
+    fn read(userdata: ?*anyopaque, file: std.Io.File, data: []const []u8, offset: u64) std.Io.File.ReadPositionalError!usize {
+        count += 1;
+        return io.vtable.fileReadPositional(userdata, file, data, offset);
+    }
+};
+
+test "a chunk of many groups is read from its file in reads of the window's size, not one a group" {
+    const gpa = testing.allocator;
+    var files: Files = .init();
+    defer files.deinit();
+    // Documents of a hundred positions 200 apart, 8 bits each: a hundred
+    // groups of 129 bytes.
+    var tokens: [12_800]Token = undefined;
+    var many: [128][]const Token = undefined;
+    for (&many, 0..) |*d, i| {
+        d.* = tokens[i * 100 ..][0..100];
+        for (tokens[i * 100 ..][0..100], 0..) |*t, k| t.* = .{ .position = @intCast(200 * k) };
+    }
+    var bytes: std.ArrayList(u8) = .empty;
+    defer bytes.deinit(gpa);
+    try positions.write(gpa, &bytes, &many, false);
+    const counted = Reads.start();
+    var r = try positions.Reader.init(try files.source(bytes.items, true), counted, 0, many.len, false);
+    try r.enter(0, tokens.len);
+    for (many) |d| {
+        try r.document(@intCast(d.len));
+        for (d) |want| try expect.equal(want, (try r.next()).?);
+    }
+    try testing.expect(bytes.items.len > 12_000);
+    // Two for the head and the lengths, then 13 KB in windows of 1.9.
+    try testing.expect(Reads.count <= 2 + 9);
+}
+
 /// Reads every block and document of `r` as `freqs` say, giving up at the
 /// first refusal: what is read is within `u32` and rises.
 fn readsWithin(r: *positions.Reader, freqs: []const u32) !void {
