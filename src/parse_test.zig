@@ -117,6 +117,9 @@ test "each form of the language reads as its tree" {
     } });
     // Words that analyze to nothing leave no clause.
     try expectReads("body:!!! body:alpha", term(body, "alpha"));
+    // A letter that folds to nothing: a word of it alone, and its prefix.
+    for ([_][]const u8{ "body:\u{3164}", "body:\u{3164}*", "body:\u{115F}*", "-body:\u{3164}*" }) |text| try expectReads(text, .none);
+    try expectReads("body:\u{3164}* body:alpha", term(body, "alpha"));
 }
 
 fn expectFails(text: []const u8, err: parse.Error, offset: usize, problem: parse.Problem) !void {

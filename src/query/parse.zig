@@ -414,6 +414,8 @@ const Parser = struct {
                     const first = it.next() orelse return null;
                     if (it.next() != null) return p.fail(at, .prefix_words, error.Invalid);
                     const folded = words.fold(first.bytes, p.term);
+                    // Every term starts with nothing.
+                    if (folded.len == 0) return null;
                     return try p.node(.{ .prefix = .{ .field = place, .bytes = try p.arena.dupe(u8, folded) } });
                 }
                 return p.analyzed(place, w.bytes, 0, f.positions);

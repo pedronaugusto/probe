@@ -41,6 +41,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Updating one id any number of times between two refreshes costs a step for each of its documents, where `refresh` and `commit` took one for each pair of them; and an id's deleted documents are not walked again by its next update.
 - A delete keeps no memory in the writer: a run of them, of ids the segment being built does not hold among them, is bounded however long it is.
 - `Query.Builder`'s `term`, `prefix` and `phrase` copy the text given for a keyword field, as for a text field: it need not outlive the call.
+- A prefix of a text field whose word folds to nothing (an invisible blank, U+3164, before the `*`) matches nothing, as the word does, where it matched every document with a term in the field.
 - `add`, `delete` and `update` are done whole or not at all: one that runs out of memory holds nothing of its document and deletes nothing. A document that fills the buffer is held whether its segment can be closed at once or not; the next call closes it.
 
 ## [0.1.1] - 2026-12-20
