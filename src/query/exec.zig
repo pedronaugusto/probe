@@ -1152,7 +1152,7 @@ const Matcher = struct {
         const c = m.compiled;
         if (c.search == null) c.search = try c.regex.cache(m.run.arena);
         const found = c.regex.find(&c.search.?, key, .{ .anchored = .both }) catch
-            aegis.assert.never("the parser refused a pattern whose lookaround a term could pass");
+            aegis.assert.never("only a lookaround bounds what a pattern searches, and Rust's syntax has none");
         return found != null;
     }
 

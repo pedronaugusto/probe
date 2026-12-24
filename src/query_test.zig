@@ -449,9 +449,10 @@ test "a search canceled as it walks a segment's terms for a pattern stops there"
     defer r.deinit();
     const fio = try shakedown.FaultIo.init(gpa, io, .{});
     defer fio.deinit();
-    // The first walks by its automaton; the second has none, and searches
-    // each term. Neither matches one, so no posting is read.
-    for ([_][]const u8{ ".*z", ".*(?<=x)y" }) |pattern| {
+    // The first walks by its automaton; the second, whose word boundary reads
+    // more than a byte, has none, and searches each term. Neither matches
+    // one, so no posting is read.
+    for ([_][]const u8{ ".*z", ".*\\bzz" }) |pattern| {
         const root: Node = .{ .regex = .{ .field = body, .pattern = pattern, .fold = true } };
         try expect.equal(@as(u64, 0), try exec.count(gpa, io, &r, &root, .{}));
         try fio.setPlan(&.{.{ .at = .{ .nth = .{ .call = .checkCancel, .n = 1 } }, .fault = .cancel }});

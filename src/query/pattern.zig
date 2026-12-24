@@ -31,8 +31,7 @@ pub fn options(fold: bool) spectra.Regex.Options {
 
 /// `pattern` as a regex term query reads it, on `arena`: folded for a text
 /// field (`fold`), as it is for a keyword field. `error.Invalid` where it
-/// does not compile, or holds a lookaround spectra could not run on the
-/// longest term any index holds.
+/// does not compile.
 pub fn prepare(arena: Allocator, pattern: []const u8, fold: bool) error{ Invalid, OutOfMemory }![]const u8 {
     const source = if (fold) try folded(arena, pattern) else try arena.dupe(u8, pattern);
     var re = spectra.Regex.compile(arena, source, options(fold)) catch |err| return switch (err) {
@@ -40,7 +39,6 @@ pub fn prepare(arena: Allocator, pattern: []const u8, fold: bool) error{ Invalid
         error.Invalid, error.Unsupported, error.TooLarge => error.Invalid,
     };
     defer re.deinit();
-    if (re.longestHaystack(.find)) |most| if (most < words.longest_term) return error.Invalid;
     return source;
 }
 

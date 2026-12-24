@@ -94,12 +94,12 @@ Deleted documents are dropped as hits are collected.
 
 **Regex terms.** A `/pattern/` walks each segment's FST with spectra's stepping automaton: a branch whose
 state is dead is passed over, and a term is taken where the state at its end is a match, up to
-`Limits.expansions` terms like a prefix. When the automaton's store gives up, the walk prunes nothing
-more and takes each term by a whole-term search, so the terms are always those the pattern matches
-whole. On a text field the pattern's literals are folded as the field folds its terms (NFKC_Casefold,
+`Limits.expansions` terms like a prefix. Where a pattern has no such automaton (a Unicode word boundary),
+or once its store gives up, the walk prunes nothing and takes each term by a whole-term search, so the
+terms are always those the pattern matches whole. On a text field the pattern's literals are folded as the field folds its terms (NFKC_Casefold,
 which spectra's case-insensitive mode alone does not give: `ß` and `ss`, ligatures, fullwidth forms) and
 it matches case-insensitive; on a keyword field it reads bytes as they are. A pattern is compiled once
-per search, and one with a lookaround is refused where the terms can be longer than it can search.
+per search. Its syntax is Rust regex's, which has no lookaround.
 
 **Scoring** is Lucene's. A term scores BM25 with `idf = ln(1 + (N - df + 0.5) / (df + 0.5))` and
 `idf * f / (f + k1 * (1 - b + b * length / average))` (1.2 and 0.75 by default). A phrase matches its

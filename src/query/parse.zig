@@ -70,8 +70,7 @@ pub const Problem = enum {
     bad_number,
     /// A prefix of more than one word on a text field.
     prefix_words,
-    /// A `/pattern/` that is not closed, does not compile, or holds a
-    /// lookaround the engine could not run on the longest term.
+    /// A `/pattern/` that is not closed or does not compile.
     invalid_pattern,
     too_many_clauses,
     too_deep,
