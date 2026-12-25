@@ -120,6 +120,11 @@ pub const Operation = struct {
         s.acknowledged = 3;
     }
 
+    /// What `check` holds the disk to changes with each commit that returned.
+    pub fn promised(s: *const Operation) u64 {
+        return s.acknowledged;
+    }
+
     /// A program restarting: a writer opens the index, which removes what
     /// the crash left.
     pub fn recover(s: *Operation, io: Io, gpa: std.mem.Allocator) !void {
