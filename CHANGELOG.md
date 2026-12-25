@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-25
+
 ### Added
 
 - A document's id may be a text: `.id = .path` names any `[]const u8` field, and `probe.Id(Doc)` is then `[]const u8`, so `w.delete("notes/old.md")` deletes by it. A text id is held whole at any length up to `Limits.id_bytes` (4096, `FieldTooLong` past it), however its field is indexed; declare the field `.keyword` too to search by it. `add` and `update` copy the id, and a hit's lives until `Hits.deinit`, after the reader too.
@@ -27,6 +29,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `probe.Id(Doc)` reads the type of `Doc`'s id field, so that field is declared `aegis.id.Id(Doc, u64)`, `u64` or `[]const u8`, not `probe.Id(Doc)`.
 - `SegmentRef` gains `snapshot`, the number that tells a writer's snapshot from any other of the process, 0 for a commit's own: one written out by hand names it. A hit or a cursor of one `Writer.reader` snapshot is `StaleHit` on every other; one of a commit is good on any snapshot of that commit.
 - `Index(Doc).Hits` and `fst.Fst.Walk` have a private field more each, `keys` and `left`: take them from `search` and `Fst.walk`, as before.
+
+### Changed
+
+- Pins aegis 0.6.0, xenoglyph 0.7.0, warp 0.6.0, strand 0.18.0, airlock 0.9.0 and spectra 0.2.0.
 
 ### Fixed
 
