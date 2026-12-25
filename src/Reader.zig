@@ -105,17 +105,15 @@ segments: []Segment,
 /// listing it hid its manifests from.
 retried: u8 = 0,
 
-/// The number of a writer's snapshot, as the atomic cell holds it.
-const Serial = enum(u64) { _ };
+/// Snapshots given, as the atomic cell counts them.
+const Snapshots = aegis.units.Count(enum { snapshots }, u64);
 
 /// Each snapshot a writer gives takes the next.
-var next_serial: aegis.Atomic(Serial) = .init(@fromBackingInt(1));
+var next_serial: aegis.Atomic(Snapshots) = .init(.fromRaw(1));
 
 /// A `serial` no other snapshot of the process has.
 pub fn takeSerial() u64 {
-    var seen = next_serial.load(.monotonic);
-    while (next_serial.cmpxchgWeak(seen, @fromBackingInt(@backingInt(seen) + 1), .monotonic, .monotonic)) |now| seen = now;
-    return @backingInt(seen);
+    return next_serial.fetchAddWrapping(.fromRaw(1), .monotonic).raw();
 }
 
 /// A snapshot of the newest commit of the index in `dir`, which the caller
