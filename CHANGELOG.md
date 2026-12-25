@@ -14,18 +14,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
-- `Writer.commit` returns `u64`, the commit's generation: `const generation = try w.commit(io);`.
-- `Writer.mergeStep` returns `?MergeReport`: null when no merge is due.
-- `Query.parse` takes `[]const u8`: `Index.Query.parse(gpa, "level:ERR disk", .{})`.
-- `OpenDiagnostic` is `OpenDiagnostics`, and `Options.diagnostic` and `ReadOptions.diagnostic` are `diagnostics`.
-- `QueryDiagnostic` is `QueryDiagnostics`, and `Query.ParseOptions.diagnostic` is `diagnostics`.
+- `Index(Doc).Writer.commit` returns `u64`, the commit's generation: `const generation = try w.commit(io);`.
+- `Index(Doc).Writer.mergeStep` returns `?MergeReport`: null when no merge is due.
+- `Index(Doc).Query.parse` takes `[]const u8`: `Index.Query.parse(gpa, "level:ERR disk", .{})`.
+- `OpenDiagnostic` is `OpenDiagnostics`, with the members it had, and `Index(Doc).Options.diagnostic` and `Index(Doc).ReadOptions.diagnostic` are `diagnostics` (`OpenDiagnostic.mismatch`, `OpenDiagnostic.failed`, `OpenDiagnostic.file`).
+- `QueryDiagnostic` is `QueryDiagnostics`, with the fields it had, and `Index(Doc).Query.ParseOptions.diagnostic` is `diagnostics` (`QueryDiagnostic.offset`, `QueryDiagnostic.problem`).
 - `OpenDiagnostics.mismatch.what` gains `id`, the ids' kind as recorded and as asked: a switch over it needs an arm.
 - An index is opened with the `Limits.document_bytes` it was written with, as with its `term_bytes`: another is `SchemaMismatch`, and `OpenDiagnostics.mismatch.what` gains `document_bytes`, as recorded and as asked. To change the limit, build the index again.
-- `QueryParseError` and the errors of `Query.Builder.build` gain `TooManyPatterns`, and `QueryProblem` gains `too_many_patterns`: a switch over them needs an arm.
-- `OpenError` gains `VersionTooOld`, an index written before format 2, to be built again.
+- `QueryParseError` and the errors of `Index(Doc).Query.Builder.build` gain `TooManyPatterns`, and `QueryProblem` gains `too_many_patterns`: a switch over them needs an arm, one over what a builder's clauses fail with too (`Index(Doc).Query.Builder.term`, `Index(Doc).Query.Builder.phrase`, `Index(Doc).Query.Builder.prefix`, `Index(Doc).Query.Builder.regex`).
+- `OpenError` gains `VersionTooOld`, an index written before format 2, to be built again: a switch over it needs an arm (`Index(Doc).openWriter`, `Index(Doc).openReader`, `Index(Doc).Reader.reopen`, `Index(Doc).Writer.reader`).
 - Segments and manifests are format 2, which records what the documents' ids are and the `Limits.document_bytes` the index was written with; an index of 0.1 is refused as `VersionTooOld` and is built again.
 - `probe.Id(Doc)` reads the type of `Doc`'s id field, so that field is declared `aegis.id.Id(Doc, u64)`, `u64` or `[]const u8`, not `probe.Id(Doc)`.
 - `SegmentRef` gains `snapshot`, the number that tells a writer's snapshot from any other of the process, 0 for a commit's own: one written out by hand names it. A hit or a cursor of one `Writer.reader` snapshot is `StaleHit` on every other; one of a commit is good on any snapshot of that commit.
+- `Index(Doc).Hits` and `fst.Fst.Walk` have a private field more each, `keys` and `left`: take them from `search` and `Fst.walk`, as before.
 
 ### Fixed
 
