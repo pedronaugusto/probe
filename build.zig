@@ -48,10 +48,19 @@ pub fn dev(b: *std.Build, tools: type) void {
         .optimize = optimize,
         .imports = &.{.{ .name = "probe", .module = package.module("probe") }},
     }) });
-    const examples = b.step("examples", "Build and run the usage example");
+    const examples = b.step("examples", "Build and run the examples");
     examples.dependOn(&b.addRunArtifact(example).step);
     test_step.dependOn(examples);
     check.dependOn(&example.step);
+    const quickstart = b.addExecutable(.{
+        .name = "quickstart",
+        .root_module = b.createModule(.{ .root_source_file = p.path("examples/quickstart.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "probe", .module = package.module("probe") }} }),
+    });
+    const run_quickstart = b.addRunArtifact(quickstart);
+    run_quickstart.setCwd(b.tmpPath());
+    run_quickstart.expectStdErrEqual("note 1\n");
+    examples.dependOn(&run_quickstart.step);
+    check.dependOn(&quickstart.step);
     // A project that depends on probe by path, with its dependencies and
     // nothing else to fetch: the build a consumer gets.
     tools.preflight.addConsumerCheck(b, p, .{
