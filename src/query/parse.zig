@@ -53,6 +53,9 @@ const pattern = @import("pattern.zig");
 const Allocator = std.mem.Allocator;
 const Node = Tree.Node;
 
+/// What reading a query can fail with. `Invalid`: it does not read, and its
+/// `Problem` says why. `TooManyClauses`, `TooManyPatterns` and `TooDeep`: it
+/// passes `Limits`.
 pub const Error = error{ Invalid, TooManyClauses, TooManyPatterns, TooDeep, OutOfMemory };
 
 /// Why a query does not read.

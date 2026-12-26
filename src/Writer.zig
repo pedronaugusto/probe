@@ -85,6 +85,8 @@ pub const Options = struct {
 
 pub const OpenError = error{ Locked, NotFound, Corrupt, VersionTooOld, VersionTooNew, SchemaMismatch, ReadFailed, WriteFailed, Canceled, OutOfMemory };
 pub const AddError = error{ Corrupt, ReadFailed, Canceled, OutOfMemory };
+/// What `commit` can fail with. Whichever it is, what was added is kept for the
+/// next one.
 pub const CommitError = AddError || airlock.Batch.Error || error{WriteFailed};
 
 /// A segment of the index: committed, held open from its file, or new
@@ -607,6 +609,7 @@ fn commitPendings(a: Allocator, io: Io, pendings: []airlock.Pending, level: airl
     };
 }
 
+/// What a merge can fail with: reading its segments, and publishing the one it writes.
 pub const MergeError = error{ Corrupt, ReadFailed, WriteFailed, Canceled, OutOfMemory } || airlock.Batch.Error;
 
 /// A merge done: the commit that holds it, the segment it wrote, how many
