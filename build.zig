@@ -52,16 +52,16 @@ pub fn dev(b: *std.Build, tools: type) void {
     examples.dependOn(&b.addRunArtifact(example).step);
     test_step.dependOn(examples);
     check.dependOn(&example.step);
-    // The release tier runs every property under Zig's fuzzer (each shakedown
-    // property is a fuzz target) and the suite with safety on.
-    tools.preflight.addCi(b, p, .{
-        .tests = test_step,
-        .hardened = .{ .fuzz_step = "test", .tsan_step = "test" },
-    });
     // A project that depends on probe by path, with its dependencies and
     // nothing else to fetch: the build a consumer gets.
     tools.preflight.addConsumerCheck(b, p, .{
         .package = "probe",
         .program = p.path("ci/consumer.zig"),
+    });
+    // The release tier runs every property under Zig's fuzzer (each shakedown
+    // property is a fuzz target) and the suite with safety on.
+    tools.preflight.addCi(b, p, .{
+        .tests = test_step,
+        .hardened = .{ .fuzz_step = "test", .tsan_step = "test" },
     });
 }

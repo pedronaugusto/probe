@@ -103,6 +103,8 @@ never breaks. Each file of an index records its format. A build refuses a format
 it reads as `VersionTooNew`, and an older one as `VersionTooOld`: that index is built again
 from its documents.
 
+It does not build for 32-bit x86.
+
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
