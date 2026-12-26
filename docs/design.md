@@ -25,12 +25,13 @@ In:
 
 Out, by decision:
 
-- Stemming and stop words: language-specific morphology; prefixes cover inflection for the consumers
-  so far. An analysis stage when a consumer asks.
+- Stemming and stop words: language-specific morphology, a table for each language; a prefix query finds
+  a word's inflected endings without one.
 - Dictionary segmentation (Thai, Lao, Khmer, Myanmar, Chinese, Japanese): such text is indexed by UAX
   #29 words, code points for ideographs, and a query still finds it as a phrase.
-- Fuzzy queries: an edit-distance automaton walked over the term dictionary, when a consumer asks.
 - Highlighting, facets, aggregations, vectors, distribution.
+
+Not there yet: fuzzy queries, an edit-distance automaton walked over the term dictionary.
 
 ## Index layout
 
