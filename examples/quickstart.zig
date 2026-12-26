@@ -27,6 +27,9 @@ pub fn main(init: std.process.Init) !void {
     defer query.deinit();
     var found = try reader.search(io, &query, .{});
     defer found.deinit();
-    for (found.hits) |hit| std.debug.print("note {d}\n", .{hit.id.raw()});
+    var buffer: [64]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(io, &buffer);
+    for (found.hits) |hit| try stdout.interface.print("note {d}\n", .{hit.id.raw()});
+    try stdout.interface.flush();
 }
 // --- README:quickstart ---

@@ -58,7 +58,7 @@ pub fn dev(b: *std.Build, tools: type) void {
     });
     const run_quickstart = b.addRunArtifact(quickstart);
     run_quickstart.setCwd(b.tmpPath());
-    run_quickstart.expectStdErrEqual("note 1\n");
+    run_quickstart.expectStdOutEqual("note 1\n");
     examples.dependOn(&run_quickstart.step);
     check.dependOn(&quickstart.step);
     // A project that depends on probe by path, with its dependencies and
