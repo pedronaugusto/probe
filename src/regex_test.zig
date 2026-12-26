@@ -173,3 +173,18 @@ test "a pattern built in code finds what its text finds" {
     try expect.equalSlices(u64, &.{ 1, 3 }, try found(r, &q, &buffer));
     try expect.failure(error.Invalid, b.regex(.words, "("));
 }
+
+test "a pattern whose class ends in a comment is refused, read or built" {
+    const pattern = "(?x)[a-#z";
+    // A text field's pattern is folded first, a keyword field's is read as it is.
+    inline for (.{ "words", "code" }) |field| {
+        var diagnostics: probe.QueryDiagnostics = .{};
+        try expect.failure(error.Invalid, Index.Query.parse(testing.allocator, field ++ ":/" ++ pattern ++ "/", .{ .diagnostics = &diagnostics }));
+        try expect.equal(probe.QueryProblem.invalid_pattern, diagnostics.problem);
+        try expect.equal(field.len + 1, diagnostics.offset);
+    }
+    var b: Index.Query.Builder = .init(testing.allocator);
+    defer b.deinit();
+    try expect.failure(error.Invalid, b.regex(.words, pattern));
+    try expect.failure(error.Invalid, b.regex(.code, pattern));
+}

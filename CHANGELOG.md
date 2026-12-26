@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Pins spectra 0.2.1.
+
+### Fixed
+
+- A query whose pattern has a class that ends in a comment under `x` (`/(?x)[a-#z/`) is refused as `QueryProblem.invalid_pattern`, and `Index(Doc).Query.Builder.regex` fails with `error.Invalid`. It was a panic in a safe build.
+
 ## [0.2.0] - 2026-12-25
 
 ### Added
