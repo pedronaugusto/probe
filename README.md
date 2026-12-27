@@ -8,10 +8,11 @@ last commit readable.
 
 ## Install
 
-Requires Zig 0.17.1. Fetch with `zig fetch --save git+https://github.com/pedronaugusto/probe`,
-then obtain the `probe` module through `b.dependency` and add it to your executable's imports.
-probe depends on aegis, xenoglyph, warp, strand, airlock and spectra; the dependency brings
-them, and nothing is wired by hand.
+Requires Zig 0.17.1. Fetch with
+`zig fetch --save "git+https://github.com/pedronaugusto/probe#v0.2.1"`, then obtain the
+`probe` module through `b.dependency` and add it to your executable's imports. probe depends
+on aegis, xenoglyph, warp, strand, airlock and spectra; the dependency brings them, and
+nothing is wired by hand.
 
 ## Usage
 
