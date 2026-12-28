@@ -24,6 +24,7 @@ const std = @import("std");
 const aegis = @import("aegis");
 const strand = @import("strand");
 const Schema = @import("Schema.zig");
+const Analyzer = @import("Analyzer.zig");
 const IdKind = @import("ids.zig").Kind;
 
 const Allocator = std.mem.Allocator;
@@ -61,13 +62,15 @@ pub const Field = struct {
     kind: Schema.Kind,
     positions: bool = false,
     offsets: bool = false,
-    analysis: Schema.Analysis = .words,
+    /// Its name (`Schema.Analysis.name`): of the caller's own, its parts in
+    /// order, `chain(words, casefold)`.
+    analysis: []const u8 = "words",
     stored: bool = false,
     value: Schema.ValueKind = .bytes,
     arity: Schema.Arity = .one,
 
     pub fn of(f: Schema.Field) Field {
-        return .{ .name = f.name, .kind = f.kind, .positions = f.positions, .offsets = f.offsets, .analysis = f.analysis, .stored = f.stored, .value = f.value, .arity = f.arity };
+        return .{ .name = f.name, .kind = f.kind, .positions = f.positions, .offsets = f.offsets, .analysis = f.analysis.name(), .stored = f.stored, .value = f.value, .arity = f.arity };
     }
 };
 
@@ -166,6 +169,8 @@ pub const Mismatch = struct {
     what: What = undefined,
     /// Holds the recorded field's name, cut to its length.
     name_buffer: [max_name_bytes]u8 = undefined,
+    /// And its analysis's.
+    analysis_buffer: [Analyzer.max_name_bytes]u8 = undefined,
 
     pub const max_name_bytes = 128;
 
@@ -214,9 +219,8 @@ fn read(c: Context, bytes: []const u8) ParseError!Manifest {
         if (c.expected.mismatch) |out| {
             var recorded: ?Field = if (place < m.fields.len) m.fields[place] else null;
             if (recorded) |*r| {
-                const len = @min(r.name.len, Mismatch.max_name_bytes);
-                @memcpy(out.name_buffer[0..len], r.name[0..len]);
-                r.name = out.name_buffer[0..len];
+                r.name = kept(&out.name_buffer, r.name);
+                r.analysis = kept(&out.analysis_buffer, r.analysis);
             }
             out.what = .{ .field = .{ .place = place, .recorded = recorded, .asked = if (place < c.expected.fields.len) c.expected.fields[place] else null } };
         }
@@ -242,6 +246,13 @@ fn read(c: Context, bytes: []const u8) ParseError!Manifest {
     return m;
 }
 
+/// `text` in `buffer`, cut to its length.
+fn kept(buffer: []u8, text: []const u8) []const u8 {
+    const len = @min(text.len, buffer.len);
+    @memcpy(buffer[0..len], text[0..len]);
+    return buffer[0..len];
+}
+
 /// The first place where `got` and `want` differ, or one has a field the
 /// other has not; null when they are the same.
 fn firstDifference(got: []const Field, want: []const Field) ?usize {
@@ -249,7 +260,7 @@ fn firstDifference(got: []const Field, want: []const Field) ?usize {
         const g = got[place];
         const w = want[place];
         if (!std.mem.eql(u8, g.name, w.name) or g.kind != w.kind or g.positions != w.positions or
-            g.offsets != w.offsets or g.analysis != w.analysis or g.stored != w.stored or g.value != w.value or g.arity != w.arity) return place;
+            g.offsets != w.offsets or !std.mem.eql(u8, g.analysis, w.analysis) or g.stored != w.stored or g.value != w.value or g.arity != w.arity) return place;
     }
     return if (got.len == want.len) null else @min(got.len, want.len);
 }

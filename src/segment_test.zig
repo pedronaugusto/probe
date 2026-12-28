@@ -81,7 +81,7 @@ fn schemaOf(s: *shakedown.Source, out: *[max_fields]Schema.Field) []Schema.Field
             .kind = kind,
             .positions = keeps,
             .offsets = keeps and gen.boolean(s),
-            .analysis = gen.enumValue(s, Schema.Analysis),
+            .analysis = if (gen.boolean(s)) .words else .words_and_identifiers,
             .stored = kind == .stored or gen.boolean(s),
             .value = switch (kind) {
                 .text, .keyword => .bytes,
@@ -122,13 +122,14 @@ fn againstModel(setting: Setting, case: *shakedown.Case) anyerror!void {
                     values[place] = .{ .text = text };
                     var count: u32 = 0;
                     switch (f.analysis) {
-                        inline else => |analysis| {
+                        inline .words, .words_and_identifiers => |_, analysis| {
                             var tokens: Pipeline.Of(analysis) = .init(text, term_buffer[0..term_bytes]);
                             while (tokens.next()) |t| {
                                 count += 1;
                                 try model.note(place, t.term, doc, .{ .position = t.position, .start = if (f.offsets) t.start else 0, .end = if (f.offsets) t.end else 0 });
                             }
                         },
+                        .custom => unreachable, // unreachable: these fields name theirs
                     }
                     model.lengths[place][doc] = count;
                 },

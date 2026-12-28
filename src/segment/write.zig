@@ -44,6 +44,8 @@ const std = @import("std");
 const aegis = @import("aegis");
 const Schema = @import("../Schema.zig");
 const Pipeline = @import("../analysis/Pipeline.zig");
+const words = @import("../analysis/words.zig");
+const Analyzer = @import("../Analyzer.zig");
 const IdKind = @import("../ids.zig").Kind;
 const IdKey = @import("../ids.zig").Key;
 const fst = @import("../encoding/fst.zig");
@@ -326,6 +328,10 @@ pub const Gathered = struct {
     }
 };
 
+/// What adding a document to a segment can fail with: `BadToken` is a token
+/// that a caller's analysis gave out of order or out of the text.
+pub const AddError = error{BadToken} || Allocator.Error;
+
 /// A segment being built.
 pub const Builder = struct {
     gpa: Allocator,
@@ -334,6 +340,8 @@ pub const Builder = struct {
     schema: []const Schema.Field,
     fields: []Field,
     term_buffer: []u8,
+    /// Where the schema has analyses of the caller's own, what they run in.
+    iterator: Analyzer.Memory,
     ids: Ids,
     docs: u32 = 0,
     /// Each id held, by the first document added with it: its documents
@@ -357,7 +365,9 @@ pub const Builder = struct {
         errdefer gpa.free(term_buffer);
         const stored = try gpa.alloc(store.Value, schema.len);
         errdefer gpa.free(stored);
-        return .{ .gpa = gpa, .arena = .init(gpa), .schema = schema, .fields = fields, .term_buffer = term_buffer, .ids = .init(id_kind), .store = try .init(gpa), .stored = stored };
+        const iterator = try gpa.alignedAlloc(u8, Analyzer.alignment, Schema.iteratorBytes(schema));
+        errdefer gpa.free(iterator);
+        return .{ .gpa = gpa, .arena = .init(gpa), .schema = schema, .fields = fields, .term_buffer = term_buffer, .iterator = iterator, .ids = .init(id_kind), .store = try .init(gpa), .stored = stored };
     }
 
     pub fn deinit(b: *Builder) void {
@@ -370,6 +380,7 @@ pub const Builder = struct {
         }
         b.gpa.free(b.fields);
         b.gpa.free(b.term_buffer);
+        b.gpa.free(b.iterator);
         b.ids.deinit(b.gpa);
         b.deleted.deinit(b.gpa);
         b.store.deinit();
@@ -380,7 +391,7 @@ pub const Builder = struct {
 
     /// Adds `doc`, which becomes the segment's next document; its doc id.
     /// One that fails leaves the builder holding nothing of `doc`.
-    pub fn add(b: *Builder, doc: Document) Allocator.Error!u32 {
+    pub fn add(b: *Builder, doc: Document) AddError!u32 {
         aegis.assert.invariant(doc.values.len == b.schema.len, "a document has a value for each field");
         aegis.assert.invariant(b.docs < std.math.maxInt(u32), "a segment holds fewer than 2^32 documents");
         const id = b.docs;
@@ -399,7 +410,7 @@ pub const Builder = struct {
     }
 
     /// Gathers what document `doc` has in `field`.
-    fn gather(b: *Builder, schema: Schema.Field, field: *Field, doc: u32, value: *const Value) Allocator.Error!void {
+    fn gather(b: *Builder, schema: Schema.Field, field: *Field, doc: u32, value: *const Value) AddError!void {
         const values = value.each();
         switch (schema.arity) {
             .one => aegis.assert.invariant(values.len == 1, "a document has a value in a field of one"),
@@ -411,7 +422,14 @@ pub const Builder = struct {
             .text => {
                 var at: Start = .{};
                 for (values) |v| switch (schema.analysis) {
-                    inline else => |analysis| try b.analyze(Pipeline.Of(analysis), schema, field, doc, v.text, &at),
+                    inline .words, .words_and_identifiers => |_, analysis| {
+                        var tokens: Pipeline.Of(analysis) = .init(v.text, b.term_buffer);
+                        try b.analyze(&tokens, schema, field, doc, v.text, &at);
+                    },
+                    .custom => |c| {
+                        var tokens: Analyzer.Tokens = .init(c, b.iterator, v.text);
+                        try b.analyze(&tokens, schema, field, doc, v.text, &at);
+                    },
                 };
                 try field.lengths.append(b.gpa, at.count);
                 field.total += at.count;
@@ -510,11 +528,19 @@ pub const Builder = struct {
 
     /// Counts the tokens of `text`, which starts at `at.*`, `at` moved to
     /// where a text after it starts. A document's texts and the gaps between
-    /// them are counted before it is added, so no place passes a `u32`.
-    fn analyze(b: *Builder, comptime Tokens: type, schema: Schema.Field, field: *Field, doc: u32, text: []const u8, at: *Start) Allocator.Error!void {
-        var tokens: Tokens = .init(text, b.term_buffer);
+    /// them are counted before it is added, so no place passes a `u32` where
+    /// a token has a letter of the text of its own; a caller's analysis may
+    /// give more, or number them as it likes.
+    fn analyze(b: *Builder, tokens: anytype, schema: Schema.Field, field: *Field, doc: u32, text: []const u8, at: *Start) AddError!void {
+        const custom = @TypeOf(tokens) == *Analyzer.Tokens;
         const start = at.*;
-        while (tokens.next()) |t| {
+        while (if (custom) try tokens.next() else tokens.next()) |given| {
+            var t = given;
+            if (custom) {
+                if (at.count == std.math.maxInt(u32) or start.position +| t.position == std.math.maxInt(u32)) return error.BadToken;
+                t.term = words.cut(t.term, b.term_buffer.len);
+                if (t.term.len == 0) continue;
+            }
             at.count += 1;
             at.position = start.position + t.position + 1;
             const token: Occurrence = if (!schema.positions) .counted else if (schema.offsets)
@@ -523,7 +549,7 @@ pub const Builder = struct {
                 .{ .at = .{ .position = start.position + t.position } };
             try b.note(field, t.term, doc, token);
         }
-        at.position += text_gap;
+        at.position +|= text_gap;
         at.byte += @intCast(text.len + 1);
     }
 

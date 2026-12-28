@@ -58,6 +58,30 @@ pub const Limits = @import("Limits.zig");
 /// probe` declaration.
 pub const Schema = @import("Schema.zig");
 
+/// How a text becomes terms, for a field whose `.analysis` is the caller's
+/// own: `Chain(.{ Words, Casefold, Accents })`.
+pub const analysis = struct {
+    const stages = @import("analysis.zig").stages;
+
+    pub const Chain = @import("analysis.zig").chain.Chain;
+
+    /// One token of a text.
+    pub const Token = @import("Analyzer.zig").Token;
+
+    /// The longest term a chain gives, in bytes.
+    pub const token_bytes = @import("Analyzer.zig").token_bytes;
+
+    pub const Words = stages.Words;
+    pub const Whitespace = stages.Whitespace;
+    pub const Casefold = stages.Casefold;
+    pub const Accents = stages.Accents;
+    pub const Identifiers = stages.Identifiers;
+    pub const Stop = stages.Stop;
+    pub const Synonyms = stages.Synonyms;
+    pub const Ngrams = stages.Ngrams;
+    pub const EdgeNgrams = stages.EdgeNgrams;
+};
+
 /// Integers in blocks of 128 packed to the fewest bits (SIMD-BP128's
 /// layout), and doc ids as gaps.
 pub const bitpack = encoding.bitpack;

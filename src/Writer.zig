@@ -85,6 +85,9 @@ pub const Options = struct {
 
 pub const OpenError = error{ Locked, NotFound, Corrupt, VersionTooOld, VersionTooNew, SchemaMismatch, ReadFailed, WriteFailed, Canceled, OutOfMemory };
 pub const AddError = error{ Corrupt, ReadFailed, Canceled, OutOfMemory };
+
+/// What adding a document can fail with: `BadToken` is its analysis's.
+pub const DocumentError = AddError || write.AddError;
 /// What `commit` can fail with. Whichever it is, what was added is kept for the
 /// next one.
 pub const CommitError = AddError || airlock.Batch.Error || error{WriteFailed};
@@ -287,7 +290,7 @@ pub fn reader(w: *const Writer) Allocator.Error!Reader {
 
 /// Adds `doc`, a value for each field of the schema. Its bytes, a text id's
 /// among them, are copied. One that fails adds nothing.
-pub fn add(w: *Writer, io: Io, doc: write.Document) AddError!void {
+pub fn add(w: *Writer, io: Io, doc: write.Document) DocumentError!void {
     try w.makeRoom(io);
     try w.hold(doc);
     w.closeFull(io);
@@ -313,7 +316,7 @@ fn passOver(io: Io, err: (AddError || Opened.OpenError || PruneError)) void {
 }
 
 /// Holds `doc` in the segment being built.
-fn hold(w: *Writer, doc: write.Document) Allocator.Error!void {
+fn hold(w: *Writer, doc: write.Document) write.AddError!void {
     if (w.building == null) w.building = try .init(w.gpa, w.schema, w.options.id, w.options.term_bytes);
     _ = try w.building.?.add(doc);
     for (doc.values) |*value| for (value.each()) |v| {
@@ -334,7 +337,7 @@ pub fn delete(w: *Writer, id: IdKey) AddError!void {
 
 /// Deletes every document of `doc`'s id, then adds `doc`. One that fails
 /// does neither.
-pub fn update(w: *Writer, io: Io, doc: write.Document) AddError!void {
+pub fn update(w: *Writer, io: Io, doc: write.Document) DocumentError!void {
     try w.makeRoom(io);
     try w.find(doc.id);
     const before = w.gathered();

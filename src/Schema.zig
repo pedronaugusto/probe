@@ -22,12 +22,15 @@
 //! them; of texts, `[]const []const u8`. A text field may set its BM25 parameters,
 //! `.bm25 = .{ .k1 = 1.2, .b = 0.75 }` (those by default): they are read
 //! when a query is scored and never stored, so changing them changes
-//! scores and never makes an index `SchemaMismatch`. A declaration that
+//! scores and never makes an index `SchemaMismatch`. Its `.analysis` is one
+//! of the two named, or an analysis of the caller's own, a type:
+//! `.analysis = probe.analysis.Chain(.{ ... })`. A declaration that
 //! cannot work does not compile, and says why.
 //!
 //! This file is internal. `probe.zig` is the package.
 const std = @import("std");
 const IdKind = @import("ids.zig").Kind;
+const Analyzer = @import("Analyzer.zig");
 
 /// How a field is indexed.
 pub const Kind = enum {
@@ -67,12 +70,23 @@ pub const Arity = enum {
 };
 
 /// How a text field is cut into terms.
-pub const Analysis = enum {
+pub const Analysis = union(enum) {
     /// Unicode words (UAX #29), case-folded.
     words,
     /// Words, and each identifier's parts as well: `parseSpan` is also
     /// `parse` and `span`.
     words_and_identifiers,
+    /// The caller's own: in a declaration, the type
+    /// `probe.analysis.Chain(.{ ... })`.
+    custom: *const Analyzer.Custom,
+
+    /// What an index records of it.
+    pub fn name(a: Analysis) []const u8 {
+        return switch (a) {
+            .custom => |c| c.name,
+            else => @tagName(a),
+        };
+    }
 };
 
 /// A text field's BM25 parameters, read when a query is scored.
@@ -103,6 +117,12 @@ pub const Field = struct {
         return f.kind == .text or f.kind == .keyword;
     }
 
+    /// Whether a regex term's literals are folded as the field folds its
+    /// terms: probe knows how for the analyses it names alone.
+    pub fn foldsPatterns(f: Field) bool {
+        return f.kind == .text and f.analysis != .custom;
+    }
+
     /// Whether the field has a column.
     pub fn hasColumn(f: Field) bool {
         return f.kind == .numeric;
@@ -114,6 +134,17 @@ pub const Field = struct {
         return f.kind != .stored and f.arity != .one;
     }
 };
+
+/// The most memory an iterator of an analysis of the caller's own takes
+/// among `fields`; 0 when they have none.
+pub fn iteratorBytes(fields: []const Field) usize {
+    var most: usize = 0;
+    for (fields) |f| switch (f.analysis) {
+        .custom => |c| most = @max(most, c.bytes),
+        .words, .words_and_identifiers => {},
+    };
+    return most;
+}
 
 /// The schema `Doc` declares.
 pub fn Of(comptime Doc: type) type {
@@ -169,7 +200,10 @@ fn fieldOf(comptime Doc: type, comptime name: []const u8, comptime spec: anytype
         } else if (comptime std.mem.eql(u8, option, "offsets")) {
             field.offsets = value;
         } else if (comptime std.mem.eql(u8, option, "analysis")) {
-            field.analysis = value;
+            field.analysis = if (@TypeOf(value) != type) value else if (@hasDecl(value, "custom") and @TypeOf(value.custom) == Analyzer.Custom)
+                .{ .custom = &value.custom }
+            else
+                @compileError("probe: the field `" ++ name ++ "` has an analysis that is .words, .words_and_identifiers or a probe.analysis.Chain, and " ++ @typeName(value) ++ " is none");
         } else if (comptime std.mem.eql(u8, option, "bm25")) {
             // A declaration's literal has a type of its own: read it field
             // by field, so `.{ .k1 = 0.9 }` keeps `b`'s default.

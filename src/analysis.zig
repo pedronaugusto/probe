@@ -9,5 +9,11 @@ pub const words = @import("analysis/words.zig");
 /// An identifier's parts.
 pub const identifier = @import("analysis/identifier.zig");
 
-/// A field's stages, composed at compile time by its `Analysis`.
+/// An analysis composed of parts at compile time.
+pub const chain = @import("analysis/chain.zig");
+
+/// The parts probe has.
+pub const stages = @import("analysis/stages.zig");
+
+/// The analyses a field names, as chains.
 pub const Pipeline = @import("analysis/Pipeline.zig");

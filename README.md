@@ -113,6 +113,19 @@ too with `.stored = true`. Any may be a `?T`, for a document that has no value t
 `[]const T` for one that has several: `labels: []const []const u8` is searched by any of its
 labels, and `labels:*` finds the documents that have one.
 
+A text field's `.analysis` is how its text becomes terms: `.words` by default, `.words_and_identifiers`,
+or your own, a tokenizer and the stages after it:
+
+```zig
+const Chain = probe.analysis.Chain;
+const Folded = Chain(.{ probe.analysis.Words, probe.analysis.Casefold, probe.analysis.Accents });
+// .body = .{ .text = .{ .analysis = Folded } }
+```
+
+There are stages for stop words, synonyms, n-grams and the starts of words, and a stage of your own is
+a type with a `map` or an `Over` (`Chain` says how). An index records the names of its stages, and is
+not opened with others.
+
 A query is read from the query language (`Query.parse`) or built in code (`Query.Builder`):
 terms, phrases with slop, prefixes, regex terms, numeric ranges, and, or, not and boosts.
 `"segment mer"*` is a phrase whose last word is still being typed. A

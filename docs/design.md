@@ -135,6 +135,10 @@ A chain names itself: its parts' names in order, a list's with a hash of its wor
 the name, and an index written with another is `SchemaMismatch` that gives both. A caller's own part
 gives its name as `identity` and changes it when what it does changes; probe cannot see that it did.
 
+A term of a caller's chain is cut to 4096 bytes between stages, and to `Limits.term_bytes` after them, so a
+text and a query are cut alike. A regex on such a field reads its terms as they are: probe knows how to
+fold a pattern only as its own two analyses fold.
+
 A caller's part is code probe did not write. A token whose position or start goes back, or that lies
 outside the text, is `BadToken`, and its document is not added.
 

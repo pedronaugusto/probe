@@ -58,9 +58,10 @@ pub const Total = struct {
 /// `VersionTooNew` one written by a newer probe.
 pub const OpenError = error{ NotFound, Locked, Busy, Corrupt, VersionTooOld, VersionTooNew, SchemaMismatch, Canceled, ReadFailed, WriteFailed, OutOfMemory };
 /// What adding a document can fail with. `FieldTooLong` is the document's: its
-/// text or its id passes `Limits`. `Corrupt` and `ReadFailed` come of closing a
+/// text or its id passes `Limits`. `BadToken` is of the caller's own analysis:
+/// a token out of order or out of the text (`probe.analysis.Chain`). `Corrupt` and `ReadFailed` come of closing a
 /// full segment, which reads those before it for the documents replaced.
-pub const AddError = error{ FieldTooLong, Corrupt, Canceled, ReadFailed, OutOfMemory };
+pub const AddError = error{ FieldTooLong, BadToken, Corrupt, Canceled, ReadFailed, OutOfMemory };
 /// What `refresh` can fail with. `Corrupt` and `ReadFailed` are of the segments
 /// already in the index, read for the documents that are replaced.
 pub const FlushError = error{ Corrupt, Canceled, ReadFailed, OutOfMemory };
@@ -642,7 +643,8 @@ pub fn Index(comptime Doc: type) type {
                 /// The documents holding a term of `field` that `pattern`
                 /// matches whole, as `/pattern/` reads: folded and
                 /// case-insensitive on a text field, bytes as they are on a
-                /// keyword field. `error.Invalid` where it does not compile,
+                /// keyword field and one with an analysis of the caller's
+                /// own. `error.Invalid` where it does not compile,
                 /// and `error.TooManyPatterns` where it alone passes
                 /// `Limits.pattern_bytes`; `build` checks them together.
                 pub fn regex(b: *Builder, comptime field: Field, pattern: []const u8) QueryParseError!Clause {

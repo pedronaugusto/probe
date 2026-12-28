@@ -12,7 +12,7 @@ const expect = @import("shakedown").expect;
 const gen = shakedown.gen;
 
 const schema = [_]Manifest.Field{
-    .{ .name = "message", .kind = .text, .positions = true, .offsets = true, .analysis = .words_and_identifiers },
+    .{ .name = "message", .kind = .text, .positions = true, .offsets = true, .analysis = "words_and_identifiers" },
     .{ .name = "level", .kind = .keyword, .stored = true },
     .{ .name = "at", .kind = .numeric, .value = .signed, .stored = true },
 };
@@ -63,7 +63,8 @@ fn expectSame(want: Manifest, got: Manifest) !void {
     try expect.equal(want.fields.len, got.fields.len);
     for (want.fields, got.fields) |w, g| {
         try testing.expectEqualStrings(w.name, g.name);
-        try expect.equal(withoutName(w), withoutName(g));
+        try testing.expectEqualStrings(w.analysis, g.analysis);
+        try expect.equal(withoutNames(w), withoutNames(g));
     }
     try expect.equalSlices(Manifest.Segment, want.segments, got.segments);
 }
@@ -127,7 +128,7 @@ fn breaks(_: void, case: *shakedown.Case) anyerror!void {
                 3 => f.positions = !f.positions,
                 4 => f.arity = if (f.arity == .many) .one else .many,
                 5 => f.value = if (f.value == .signed) .float else .signed,
-                else => f.analysis = if (f.analysis == .words) .words_and_identifiers else .words,
+                else => f.analysis = if (std.mem.eql(u8, f.analysis, "words")) "chain(words, casefold)" else "words",
             }
             m.fields = other_fields[0..m.fields.len];
             break :blk error.SchemaMismatch;
@@ -200,14 +201,15 @@ fn expectMismatch(got: Manifest.Mismatch, recorded: Manifest, asked: Manifest.Ex
         const r: ?Manifest.Field = if (place < recorded.fields.len) recorded.fields[place] else null;
         const a: ?Manifest.Field = if (place < asked.fields.len) asked.fields[place] else null;
         if (r == null and a == null) break;
-        if (r != null and a != null and std.mem.eql(u8, r.?.name, a.?.name) and std.meta.eql(withoutName(r.?), withoutName(a.?))) continue;
+        if (r != null and a != null and std.mem.eql(u8, r.?.name, a.?.name) and std.mem.eql(u8, r.?.analysis, a.?.analysis) and std.meta.eql(withoutNames(r.?), withoutNames(a.?))) continue;
         const f = got.what.field;
         try expect.equal(place, f.place);
         try expect.equal(r == null, f.recorded == null);
         try expect.equal(a == null, f.asked == null);
         if (r) |field| {
             try testing.expectEqualStrings(field.name, f.recorded.?.name);
-            try expect.equal(withoutName(field), withoutName(f.recorded.?));
+            try testing.expectEqualStrings(field.analysis, f.recorded.?.analysis);
+            try expect.equal(withoutNames(field), withoutNames(f.recorded.?));
         }
         if (a) |field| try testing.expectEqualStrings(field.name, f.asked.?.name);
         return;
@@ -216,9 +218,11 @@ fn expectMismatch(got: Manifest.Mismatch, recorded: Manifest, asked: Manifest.Ex
     try expect.equal(Manifest.Mismatch.What{ .document_bytes = .{ .recorded = recorded.document_bytes, .asked = asked.document_bytes } }, got.what);
 }
 
-fn withoutName(f: Manifest.Field) Manifest.Field {
+/// `f` but for its texts, which are compared by their bytes.
+fn withoutNames(f: Manifest.Field) Manifest.Field {
     var copy = f;
     copy.name = "";
+    copy.analysis = "";
     return copy;
 }
 

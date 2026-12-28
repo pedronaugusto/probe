@@ -65,7 +65,7 @@ pub const Term = struct {
 };
 
 /// A regex term query: `pattern` as `pattern.prepare` made it, read
-/// case-insensitive where `fold` (a text field's), and the `bytes` it found a
+/// case-insensitive where `fold` (`Schema.Field.foldsPatterns`), and the `bytes` it found a
 /// search of it takes.
 pub const Regex = struct {
     field: u32,
@@ -150,7 +150,7 @@ fn checkAt(node: *const Node, schema: []const Schema.Field, limits: Limits, held
         },
         .regex => |r| {
             const f = try fieldOf(schema, r.field);
-            if (!f.hasTerms() or r.fold != (f.kind == .text)) return error.Invalid;
+            if (!f.hasTerms() or r.fold != f.foldsPatterns()) return error.Invalid;
             if (r.bytes > limits.pattern_bytes - held.pattern_bytes) return error.TooManyPatterns;
             held.pattern_bytes += r.bytes;
         },

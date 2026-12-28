@@ -16,6 +16,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Index(Doc).Reader.find` gives the document of an id as a hit, for `stored`.
 - `Index(Doc).Writer.deleteMatching` deletes every document a query matches and says how many, and `Index(Doc).Writer.deleteAll` deletes them all. `DeleteError` is what the first can fail with.
 - A phrase whose last word is a prefix, for a search as a person types: `"segment mer"*`, or `Index(Doc).Query.Builder.phrasePrefix`. It scores by the words before the last. The last words of a query's phrases expand to `Limits.expansions` terms of a segment together, and `error.TooManyTerms` past it.
+- An analysis of the caller's own for a text field, `.analysis = probe.analysis.Chain(.{ ... })`: a tokenizer and the stages after it, each a type. `probe.analysis` has the tokenizers `Words` and `Whitespace` and the stages `Casefold`, `Accents`, `Identifiers`, `Stop`, `Synonyms`, `Ngrams` and `EdgeNgrams`. The index records the parts' names, and opened with others it is `error.SchemaMismatch`, which tells both. A token that a caller's part gives out of order or out of the text is `error.BadToken`, and its document is not added.
 - `Schema.ValueKind`, `Schema.Bounds`, `Schema.fromColumn` and `Schema.Field.hasTerms`.
 
 ### Changed
@@ -26,6 +27,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Breaking
 
 - An index is of format 3. One written by 0.2 is `VersionTooOld`: build it again from its documents, in an empty directory.
+- `Schema.Analysis` is a tagged union with a member `custom`, and was an enum: a `switch` over it takes one more prong.
+- `Manifest.Field.analysis`, reached through `OpenDiagnostics.mismatch`, is the analysis's name, a `[]const u8`.
+- `AddError` has `error.BadToken`, so `Index(Doc).Writer.add`, `Index(Doc).Writer.update` and `Index(Doc).Writer.delete` can return it, and `QueryProblem` has a member `bad_token`.
 - `Schema.Kind` has a member `stored`: a `switch` over it takes one more prong.
 - `Schema.Field.signed` is `Schema.Field.value`, a `Schema.ValueKind`: write `.value = .signed` for `.signed = true`, and `.value = .unsigned` for a numeric field without it.
 

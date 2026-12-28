@@ -20,13 +20,13 @@
 //!   is a prefix, with a slop as `"segment mer"~2*`; of one word, or on a
 //!   keyword field, it is that prefix. A last word with anything after it
 //!   inside the quotes, a blank as well, is finished, and no prefix.
-//! - `word*` is a prefix: on a text field one word, case-folded; on a
-//!   keyword field the bytes as they are.
+//! - `word*` is a prefix: on a text field one word, folded as the field's
+//!   analysis folds; on a keyword field the bytes as they are.
 //! - `/pattern/` is a regex term query (Lucene's): the documents holding a
 //!   term the pattern matches whole, in spectra's syntax (Rust regex's).
 //!   On a text field the pattern's literals fold as the field folds its
-//!   terms and it matches case-insensitive; on a keyword field it reads the
-//!   bytes as they are. `\/` is a slash in it. A pattern that does not
+//!   terms and it matches case-insensitive; on a keyword field, and one
+//!   with an analysis of the caller's own, it reads the bytes as they are. `\/` is a slash in it. A pattern that does not
 //!   compile is `invalid_pattern`.
 //! - `field:[a TO b]` is a numeric range, both bounds included, either `*`
 //!   for no bound; `field:5` the one value. A number is an integer, negative
@@ -54,6 +54,7 @@ const Schema = @import("../Schema.zig");
 const Limits = @import("../Limits.zig");
 const Pipeline = @import("../analysis/Pipeline.zig");
 const words = @import("../analysis/words.zig");
+const Analyzer = @import("../Analyzer.zig");
 const pattern = @import("pattern.zig");
 
 const Allocator = std.mem.Allocator;
@@ -82,6 +83,9 @@ pub const Problem = enum {
     bad_number,
     /// A prefix of more than one word on a text field.
     prefix_words,
+    /// The field's analysis, the caller's own, gave a token out of order or
+    /// out of the text.
+    bad_token,
     /// A `/pattern/` that is not closed or does not compile.
     invalid_pattern,
     too_many_clauses,
@@ -129,9 +133,11 @@ fn read(c: Context, text: []const u8) Error!Tree {
         .limits = c.options.limits,
         .diagnostics = c.options.diagnostics,
         .text = text,
-        .term = try arena.alloc(u8, words.foldBytes(text.len)),
+        .term = undefined,
+        .iterator = undefined,
         .defaults = undefined,
     };
+    try p.makeRoom();
     p.defaults = try p.defaultsOf(c.options.fields);
     p.skipSpace();
     if (p.at < text.len) {
@@ -157,8 +163,10 @@ const Parser = struct {
     diagnostics: ?*Diagnostics,
     text: []const u8,
     at: usize = 0,
-    /// Where analysis writes a term.
+    /// Where analysis writes a term, and what one of the caller's own runs
+    /// in.
     term: []u8,
+    iterator: Analyzer.Memory,
     /// The places a word with no field searches.
     defaults: []const u32,
     /// The field a group is scoped to, if any.
@@ -170,6 +178,13 @@ const Parser = struct {
     fn fail(p: *Parser, offset: usize, problem: Problem, err: Error) Error {
         if (p.diagnostics) |d| d.* = .{ .offset = offset, .problem = problem };
         return err;
+    }
+
+    /// Makes room for what analysis writes of any part of the text.
+    fn makeRoom(p: *Parser) Allocator.Error!void {
+        const own = Schema.iteratorBytes(p.schema);
+        p.iterator = try p.arena.alignedAlloc(u8, Analyzer.alignment, own);
+        p.term = try p.arena.alloc(u8, @max(words.foldBytes(p.text.len), if (own > 0) Analyzer.token_bytes else 0));
     }
 
     fn defaultsOf(p: *Parser, names: ?[]const []const u8) Error![]const u32 {
@@ -442,15 +457,14 @@ const Parser = struct {
             },
             .text => {
                 if (w.prefix) {
-                    var it: words.Words = .init(w.bytes);
-                    const first = it.next() orelse return null;
-                    if (it.next() != null) return p.fail(at, .prefix_words, error.Invalid);
-                    const folded = words.fold(first.bytes, p.term);
-                    // Every term starts with nothing.
-                    if (folded.len == 0) return null;
-                    return try p.node(.{ .prefix = .{ .field = place, .bytes = try p.arena.dupe(u8, folded) } });
+                    return switch (Pipeline.piece(f.analysis, w.bytes, p.term)) {
+                        // Every term starts with nothing.
+                        .none => null,
+                        .several => p.fail(at, .prefix_words, error.Invalid),
+                        .term => |term| try p.node(.{ .prefix = .{ .field = place, .bytes = try p.arena.dupe(u8, term) } }),
+                    };
                 }
-                return p.analyzed(place, w.bytes, if (f.positions) .{} else null);
+                return p.analyzed(place, w.bytes, at, if (f.positions) .{} else null);
             },
         }
     }
@@ -458,43 +472,60 @@ const Parser = struct {
     /// How a phrase is read: its slop, and whether its last word is a prefix.
     const As = struct { slop: u32 = 0, prefix: bool = false };
 
-    /// The clause of `text` analyzed as the field at `place` analyzes: one
-    /// term, or the phrase of several as `phrase` says, or all of them when
-    /// it is null. Each term is a clause, counted before it is kept.
-    fn analyzed(p: *Parser, place: u32, text: []const u8, phrase: ?As) Error!?Node {
-        var terms: std.ArrayList([]const u8) = .empty;
-        var positions: std.ArrayList(u32) = .empty;
-        // Where the last word ends in the text.
-        var end: usize = 0;
+    /// The terms of a text, by position, and where its last word ends in it.
+    const Analyzed = struct {
+        terms: std.ArrayList([]const u8) = .empty,
+        positions: std.ArrayList(u32) = .empty,
+        end: usize = 0,
+    };
+
+    /// Gathers what `tokens` gives of the text at `at`. Each term is a clause,
+    /// counted before it is kept.
+    fn gather(p: *Parser, tokens: anytype, at: usize, out: *Analyzed) Error!void {
+        const custom = @TypeOf(tokens) == *Analyzer.Tokens;
+        while (if (custom) tokens.next() catch return p.fail(at, .bad_token, error.Invalid) else tokens.next()) |t| {
+            out.end = @max(out.end, t.end);
+            const n = out.terms.items.len;
+            // Of several at one position the last stands for them: a whole
+            // word kept beside its parts is found by the parts.
+            if (n > 0 and out.positions.items[n - 1] == t.position) {
+                out.terms.items[n - 1] = try p.arena.dupe(u8, t.term);
+                continue;
+            }
+            try p.clause();
+            try out.terms.append(p.arena, try p.arena.dupe(u8, t.term));
+            try out.positions.append(p.arena, t.position);
+        }
+    }
+
+    /// The clause of `text`, at `at`, analyzed as the field at `place`
+    /// analyzes: one term, or the phrase of several as `phrase` says, or all
+    /// of them when it is null.
+    fn analyzed(p: *Parser, place: u32, text: []const u8, at: usize, phrase: ?As) Error!?Node {
+        var got: Analyzed = .{};
         switch (p.schema[place].analysis) {
-            inline else => |analysis| {
+            inline .words, .words_and_identifiers => |_, analysis| {
                 var tokens: Pipeline.Of(analysis) = .init(text, p.term);
-                while (tokens.next()) |t| {
-                    end = @max(end, t.end);
-                    // A whole word kept beside its parts shares its first
-                    // part's position: the parts find it.
-                    if (positions.items.len > 0 and positions.items[positions.items.len - 1] == t.position) {
-                        terms.items[terms.items.len - 1] = try p.arena.dupe(u8, t.term);
-                        continue;
-                    }
-                    try p.clause();
-                    try terms.append(p.arena, try p.arena.dupe(u8, t.term));
-                    try positions.append(p.arena, t.position);
-                }
+                try p.gather(&tokens, at, &got);
+            },
+            .custom => |c| {
+                var tokens: Analyzer.Tokens = .init(c, p.iterator, text);
+                try p.gather(&tokens, at, &got);
             },
         }
-        const prefix = phrase != null and phrase.?.prefix and end == text.len;
-        switch (terms.items.len) {
+        const terms = got.terms.items;
+        const prefix = phrase != null and phrase.?.prefix and got.end == text.len;
+        switch (terms.len) {
             0 => return null,
             1 => {
-                const one: Tree.Term = .{ .field = place, .bytes = terms.items[0] };
+                const one: Tree.Term = .{ .field = place, .bytes = terms[0] };
                 return if (prefix) .{ .prefix = one } else .{ .term = one };
             },
             else => {},
         }
-        if (phrase) |as| return .{ .phrase = .{ .field = place, .terms = terms.items, .positions = positions.items, .slop = as.slop, .prefix = prefix } };
-        const children = try p.arena.alloc(Node, terms.items.len);
-        for (children, terms.items) |*c, t| c.* = .{ .term = .{ .field = place, .bytes = t } };
+        if (phrase) |as| return .{ .phrase = .{ .field = place, .terms = terms, .positions = got.positions.items, .slop = as.slop, .prefix = prefix } };
+        const children = try p.arena.alloc(Node, terms.len);
+        for (children, terms) |*c, t| c.* = .{ .term = .{ .field = place, .bytes = t } };
         return try p.node(.{ .@"and" = children });
     }
 
@@ -541,7 +572,7 @@ const Parser = struct {
                 const t: Tree.Term = .{ .field = place, .bytes = text };
                 break :k try p.node(if (as.prefix) .{ .prefix = t } else .{ .term = t });
             },
-            .text => if (!f.positions) p.fail(at, .wrong_kind, error.Invalid) else p.analyzed(place, text, as),
+            .text => if (!f.positions) p.fail(at, .wrong_kind, error.Invalid) else p.analyzed(place, text, at, as),
         };
     }
 
@@ -578,7 +609,7 @@ const Parser = struct {
     fn patternOf(p: *Parser, place: u32, text: []const u8, at: usize) Error!?Node {
         const f = p.schema[place];
         if (!f.hasTerms()) return p.fail(at, .wrong_kind, error.Invalid);
-        const fold = f.kind == .text;
+        const fold = f.foldsPatterns();
         const prepared = pattern.prepare(p.arena, p.gpa, text, fold) catch |err| switch (err) {
             error.Invalid => return p.fail(at, .invalid_pattern, error.Invalid),
             error.OutOfMemory => return error.OutOfMemory,
@@ -685,5 +716,7 @@ pub fn phraseClause(arena: *std.heap.ArenaAllocator, schema: []const Schema.Fiel
 /// builds them of bytes it gathered there: a clause may hold them.
 fn builder(arena: *std.heap.ArenaAllocator, schema: []const Schema.Field, limits: Limits, text: []const u8) Allocator.Error!Parser {
     const a = arena.allocator();
-    return .{ .arena = a, .gpa = arena.child_allocator, .schema = schema, .limits = limits, .diagnostics = null, .text = try a.dupe(u8, text), .term = try a.alloc(u8, words.foldBytes(text.len)), .defaults = &.{} };
+    var p: Parser = .{ .arena = a, .gpa = arena.child_allocator, .schema = schema, .limits = limits, .diagnostics = null, .text = try a.dupe(u8, text), .term = undefined, .iterator = undefined, .defaults = &.{} };
+    try p.makeRoom();
+    return p;
 }

@@ -79,7 +79,8 @@ pub fn fold(text: []const u8, out: []u8) []u8 {
     return out[0..len];
 }
 
-fn ascii(text: []const u8) bool {
+/// Whether every byte of `text` is ASCII.
+pub fn ascii(text: []const u8) bool {
     for (text) |c| if (c >= 0x80) return false;
     return true;
 }
