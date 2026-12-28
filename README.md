@@ -119,7 +119,7 @@ or your own, a tokenizer and the stages after it:
 ```zig
 const Chain = probe.analysis.Chain;
 const Folded = Chain(.{ probe.analysis.Words, probe.analysis.Casefold, probe.analysis.Accents });
-// .body = .{ .text = .{ .analysis = Folded } }
+// In the declaration: .body = .{ .text = .{ .analysis = Folded } }
 ```
 
 There are stages for stop words, synonyms, n-grams and the starts of words, and a stage of your own is

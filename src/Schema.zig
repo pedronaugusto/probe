@@ -24,9 +24,9 @@
 //! `.bm25 = .{ .k1 = 1.2, .b = 0.75 }` (those by default): they are read
 //! when a query is scored and never stored, so changing them changes
 //! scores and never makes an index `SchemaMismatch`. Its `.analysis` is one
-//! of the two named, or an analysis of the caller's own, a type:
-//! `.analysis = probe.analysis.Chain(.{ ... })`. A declaration that
-//! cannot work does not compile, and says why.
+//! of the two named, or an analysis of the caller's own, a type made by
+//! `probe.analysis.Chain`: `.analysis = Folded`. A declaration that cannot
+//! work does not compile, and says why.
 //!
 //! This file is internal. `probe.zig` is the package.
 const std = @import("std");
@@ -77,8 +77,8 @@ pub const Analysis = union(enum) {
     /// Words, and each identifier's parts as well: `parseSpan` is also
     /// `parse` and `span`.
     words_and_identifiers,
-    /// The caller's own: in a declaration, the type
-    /// `probe.analysis.Chain(.{ ... })`.
+    /// The caller's own: in a declaration, a type `probe.analysis.Chain`
+    /// makes.
     custom: *const Analyzer.Custom,
 
     /// What an index records of it.

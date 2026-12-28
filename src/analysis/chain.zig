@@ -21,7 +21,10 @@ const Piece = Analyzer.Piece;
 const token_bytes = Analyzer.token_bytes;
 
 /// An analysis of `parts`, a tuple of types: a tokenizer, then its stages in
-/// order. A text field's `.analysis` may be it.
+/// order. A text field's `.analysis` may be it. It is made outside the
+/// document's own `probe`, inside which that name is the declaration:
+///
+///     const Folded = probe.analysis.Chain(.{ probe.analysis.Words, probe.analysis.Casefold });
 ///
 /// A tokenizer:
 ///
