@@ -41,6 +41,26 @@ pub fn dev(b: *std.Build, tools: type) void {
     test_step.dependOn(&b.addRunArtifact(tests).step);
     check.dependOn(&tests.step);
     b.getInstallStep().dependOn(&tests.step);
+    // A declaration that cannot work does not compile, and says why.
+    if (test_filter == null or std.mem.find(u8, "declaration", test_filter.?) != null) {
+        for (declaration_rejections, 0..) |message, case| {
+            const rejection_options = b.addOptions();
+            rejection_options.addOption(usize, "case", case);
+            const rejected = b.addObject(.{
+                .name = b.fmt("declaration-rejected-{d}", .{case}),
+                .root_module = b.createModule(.{
+                    .root_source_file = p.path("src/testing/declaration_rejected.zig"),
+                    .target = target,
+                    .optimize = optimize,
+                    .imports = &.{.{ .name = "probe", .module = package.module("probe") }},
+                }),
+            });
+            rejected.root_module.addOptions("rejection_options", rejection_options);
+            rejected.expect_errors = .{ .contains = message };
+            test_step.dependOn(&rejected.step);
+            check.dependOn(&rejected.step);
+        }
+    }
     // The README's usage, run with the tests.
     const example = b.addExecutable(.{ .name = "usage", .root_module = b.createModule(.{
         .root_source_file = p.path("examples/usage.zig"),
@@ -74,3 +94,36 @@ pub fn dev(b: *std.Build, tools: type) void {
         .hardened = .{ .fuzz_step = "test", .tsan_step = "test" },
     });
 }
+
+/// What each case of src/testing/declaration_rejected.zig is refused with.
+const declaration_rejections = [_][]const u8{
+    // A field's declaration.
+    ".column is a keyword field's option, and `n` is numeric",
+    "the field `name` is only stored, and has no option .stored",
+    ".positions is a text field's option, and `name` is keyword",
+    "the field `name` is one of .text, .keyword, .numeric or .stored",
+    "the text field `n` is a []const u8, a ?[]const u8 or a []const []const u8",
+    "the numeric field `name` is a u64, an i64, an f64, a bool or an aegis scalar of either integer, or a ? or a []const of one",
+    "the stored field `small` is a []const u8, a u64, an i64, an f64, a bool or an aegis scalar of either integer, or a ? or a []const of one",
+    "the field `name` has an analysis that is .words, .words_and_identifiers or a probe.analysis.Chain, and declaration_rejected.Neither is none",
+    // A chain's parts.
+    "an analysis has a tokenizer",
+    "a part of an analysis is a type",
+    "declaration_rejected.Unnamed has no `pub const identity`",
+    " is empty",
+    " is of printable ASCII, with no comma, quote, backslash or parenthesis",
+    " has no `init` and `next`",
+    "declaration_rejected.Both has both",
+    "declaration_rejected.Neither has neither",
+    "the identities of an analysis take more than 1024 bytes together",
+    "a part of chain(wide) is aligned to more than 16 bytes",
+    "the synonym \"tv\" is given twice",
+    "an n-gram has at least one letter, and `min` is at most `max`",
+    // A clause on a field that cannot take it.
+    "a snippet is of a text field, and `name` is not",
+    "a range is of a numeric field, and `name` is not",
+    "`url` is only stored, and is not searched",
+    "a score is adjusted by a numeric field, and `name` is not",
+    "`n` is numeric: a range names its values",
+    "`url` is only stored, and is not searched",
+};
