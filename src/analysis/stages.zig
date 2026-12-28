@@ -126,7 +126,8 @@ pub const Accents = struct {
 /// the whole word shares with its first part, so a phrase of parts finds the
 /// identifier, and the next word's position follows the last part's. It reads
 /// the case of the letters, so it comes before `Casefold`, straight after the
-/// tokenizer.
+/// tokenizer. A part's bytes in the text are its own; after a stage that made
+/// a term longer or shorter than its word, they are its word's.
 ///
 /// This is Lucene's shape for an original kept beside its parts, with no
 /// token graph: a query's text goes through the same analysis, so its
@@ -160,7 +161,15 @@ pub const Identifiers = struct {
                     if (w.parts.next()) |part| {
                         const position = w.position;
                         w.position +|= 1;
-                        return .{ .term = w.word.term[part.start..part.end], .position = position, .start = w.word.start +| part.start, .end = w.word.start +| part.end };
+                        var token = w.word;
+                        token.term = w.word.term[part.start..part.end];
+                        token.position = position;
+                        // A term of another length is not the text's bytes.
+                        if (w.word.term.len == w.word.end -| w.word.start) {
+                            token.start = w.word.start + part.start;
+                            token.end = w.word.start + part.end;
+                        }
+                        return token;
                     }
                     s.within = null;
                 }

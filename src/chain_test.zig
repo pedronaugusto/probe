@@ -102,6 +102,17 @@ test "an n-gram is at its first letter's place, the longest last" {
     });
 }
 
+test "a part of an identifier has its own bytes, or its word's where the term is not the text's" {
+    try expectTokens(Chain(.{ a.Words, a.Identifiers }), "a b_cd", &.{ token("a", 0, 0, 1), token("b_cd", 1, 2, 6), token("b", 1, 2, 3), token("cd", 2, 4, 6) });
+    // U+0130 is two bytes, and folded an i and a dot above, three: the parts
+    // of the folded word would end past the text.
+    try expectTokens(Chain(.{ a.Words, a.Casefold, a.Identifiers }), "\u{130}\u{130}_x", &.{
+        token("i\u{307}i\u{307}_x", 0, 0, 6),
+        token("i\u{307}i\u{307}", 0, 0, 6),
+        token("x", 1, 0, 6),
+    });
+}
+
 test "a chain is named by its parts, a list by what is in it" {
     try testing.expectEqualStrings("chain(words, casefold, accents)", Chain(.{ a.Words, a.Casefold, a.Accents }).name);
     try testing.expectEqualStrings("chain(whitespace, ngrams 2 3)", Chain(.{ a.Whitespace, a.Ngrams(2, 3) }).name);
