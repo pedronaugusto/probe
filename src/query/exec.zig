@@ -1033,7 +1033,7 @@ const AtLeast = struct {
         var doc = target;
         while (true) {
             for (a.children, a.docs) |*c, *d| d.* = try c.seek(doc);
-            std.sort.insertion(u32, a.docs, {}, std.sort.asc(u32));
+            std.mem.sortUnstable(u32, a.docs, {}, std.sort.asc(u32));
             // Before the nth of them, fewer than n are left to match.
             const nth = a.docs[a.n - 1];
             if (nth == doc or nth == done) return nth;
