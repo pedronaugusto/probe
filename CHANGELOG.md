@@ -36,7 +36,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Breaking
 
 - An index is of format 3. One written by 0.2 is `VersionTooOld`: build it again from its documents, in an empty directory.
-- `Schema.Analysis` is a tagged union with a member `custom`, and was an enum: a `switch` over it takes one more prong.
+- `Schema.Analysis` is a tagged union with a member `custom`, and was an enum: a `switch` over it takes one more prong. `Schema.Analysis.words` and `Schema.Analysis.words_and_identifiers` are written as before.
+- `Index(Doc).Query.Builder.range` takes its bounds in the type of one value: `?f64` for a field of `f64`, of `?f64` and of `[]const f64`.
 - `Manifest.Field.analysis`, reached through `OpenDiagnostics.mismatch`, is the analysis's name, a `[]const u8`.
 - `AddError` has `error.BadToken`, so `Index(Doc).Writer.add`, `Index(Doc).Writer.update` and `Index(Doc).Writer.delete` can return it, and `QueryProblem` has a member `bad_token`.
 - `Index(Doc).SearchOptions.sort` is a list, `[]const Index(Doc).Sort`: write `.sort = &.{.{ .field = .{ .by = .at } }}` for `.sort = .{ .field = .{ .by = .at } }`.

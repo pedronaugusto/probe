@@ -93,7 +93,7 @@ fn placesRead(_: void, case: *shakedown.Case) anyerror!void {
     const gpa = testing.allocator;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    var keys: std.StringArrayHashMapUnmanaged(void) = .empty;
+    var keys: std.array_hash_map.String(void) = .empty;
     for (0..gen.intRange(s, usize, 0, 40)) |_| {
         var buffer: [max_key]u8 = undefined;
         try keys.put(arena.allocator(), try arena.allocator().dupe(u8, drawKey(s, &buffer)), {});

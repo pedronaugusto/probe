@@ -482,7 +482,7 @@ const Parser = struct {
         while (p.at < p.text.len and (std.ascii.isDigit(p.text[p.at]) or p.text[p.at] == '.')) p.at += 1;
         if (std.fmt.parseFloat(f32, p.text[start..p.at])) |by| {
             if (std.math.isFinite(by)) return by;
-        } else |_| {} // Refused below, as one that is not finite is.
+        } else |_| {} // glint-ignore: Z026 -- refused below, as one that is not finite is
         if (!p.lenient) return p.fail(start, .bad_number, error.Invalid);
         // The clause stands without it, and what follows is words.
         p.at = start - 1;
@@ -617,7 +617,7 @@ const Parser = struct {
         if (!p.endsWord(end)) return null;
         p.at = end;
         if (end == start) return .{ .edits = null };
-        const n = std.fmt.parseInt(u2, p.text[start..end], 10) catch fuzzy.most_edits + 1;
+        const n = std.fmt.parseInt(u2, p.text[start..end], 10) catch (fuzzy.most_edits + 1);
         if (n > fuzzy.most_edits) return p.fail(start, .bad_number, error.Invalid);
         return .{ .edits = n };
     }

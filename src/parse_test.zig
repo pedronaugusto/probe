@@ -501,7 +501,7 @@ test "a query's words meet the indexed text through the same analysis" {
     defer w.deinit(io);
     const texts = [_][]const u8{ "we call parseSpan here", "parse the span", "a parse span" };
     for (texts, 0..) |t, id| {
-        const values = [_]segment.write.Value{ .{ .text = t }, .{ .text = "" }, .{ .keyword = "INFO" }, .{ .numeric = @intCast(id) }, .{ .numeric = 0 }, .{ .keyword = "src/a.zig" } };
+        const values = [_]segment.write.Value{ .{ .text = t }, .{ .text = "" }, .{ .keyword = "INFO" }, .{ .numeric = @intCast(id) }, .{ .numeric = 0 }, .{ .keyword = "src/a.zig" }, .{ .numeric = 0 }, .{ .numeric = 0 }, .{ .stored = .{ .bytes = "" } } };
         try w.add(io, .{ .id = .{ .integer = @intCast(id) }, .values = &values });
     }
     _ = try w.commit(io);

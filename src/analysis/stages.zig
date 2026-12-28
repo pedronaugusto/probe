@@ -111,7 +111,7 @@ pub const Accents = struct {
             for (xenoglyph.normalize.decompose(d.code_point, .nfd, &parts)) |cp| {
                 if (xenoglyph.generalCategory(cp) == .nonspacing_mark) continue;
                 var encoded: [4]u8 = undefined;
-                const n = std.unicode.utf8Encode(cp, &encoded) catch unreachable; // unreachable: a decomposition holds only scalar values
+                const n = std.unicode.utf8Encode(cp, &encoded) catch aegis.assert.never("a decomposition holds only scalar values");
                 if (len + n > out.len) return out[0..len];
                 @memcpy(out[len..][0..n], encoded[0..n]);
                 len += n;

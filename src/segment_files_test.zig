@@ -42,7 +42,7 @@ fn sectionsOf(s: *shakedown.Source, pool: []const u8) files.Sections {
 
 test "a file's header is its magic, format, kind and segment, little endian" {
     const h = files.header(.segment, 0x0102030405060708);
-    try expect.equalSlices(u8, "probeidx" ++ "\x02\x00" ++ "\x01" ++ "\x00\x00\x00\x00\x00" ++ "\x08\x07\x06\x05\x04\x03\x02\x01", &h);
+    try expect.equalSlices(u8, "probeidx" ++ "\x03\x00" ++ "\x01" ++ "\x00\x00\x00\x00\x00" ++ "\x08\x07\x06\x05\x04\x03\x02\x01", &h);
 }
 
 test "names: the segment in hex, its file .seg, deletions .del with their generation" {
