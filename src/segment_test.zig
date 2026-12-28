@@ -152,8 +152,9 @@ fn againstModel(setting: Setting, case: *shakedown.Case) anyerror!void {
                 .numeric => |number| .{ .numeric = number },
                 .stored => |v2| switch (v2) {
                     .bytes => |bytes| .{ .bytes = try model.arena.allocator().dupe(u8, bytes) },
-                    .numeric => v2,
+                    .numeric, .many => v2,
                 },
+                .none, .many => unreachable, // unreachable: these fields have one value
             };
             kept += 1;
         }
@@ -205,6 +206,7 @@ fn againstModel(setting: Setting, case: *shakedown.Case) anyerror!void {
         for (model.kept[d][0..stored], got[0..stored]) |want, value| switch (want) {
             .bytes => |b| try expect.equalSlices(u8, b, value.bytes),
             .numeric => |n| try expect.equal(n, value.numeric),
+            .many => unreachable, // unreachable: these fields have one value
         };
     }
 }

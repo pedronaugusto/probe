@@ -17,7 +17,8 @@
 //! - `regex`: the documents holding a term its pattern matches whole, scored
 //!   1; the pattern folded as a text field folds its terms (`pattern.zig`).
 //! - `range`: the documents whose column value lies in its bounds, both
-//!   included, scored 1.
+//!   included, scored 1; of several values, any of them.
+//! - `has`: the documents that have a value in the field, scored 1.
 //! - `all`: every document, scored 1; `none`: no document.
 //! - `and`: the documents every child matches, a `not` child among them
 //!   excluding what it names and adding nothing; scored by the sum of its
@@ -45,6 +46,8 @@ pub const Node = union(enum) {
     prefix: Term,
     regex: Regex,
     range: Range,
+    /// The field's place in the schema.
+    has: u32,
     all,
     none,
     @"and": []const Node,
@@ -146,6 +149,7 @@ fn checkAt(node: *const Node, schema: []const Schema.Field, limits: Limits, held
             held.pattern_bytes += r.bytes;
         },
         .range => |r| if ((try fieldOf(schema, r.field)).kind != .numeric) return error.Invalid,
+        .has => |place| if ((try fieldOf(schema, place)).kind == .stored) return error.Invalid,
         .all, .none => {},
         .@"and", .@"or" => |children| for (children) |*c| try checkAt(c, schema, limits, held, depth + 1),
         .not => |child| try checkAt(child, schema, limits, held, depth + 1),

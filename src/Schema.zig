@@ -17,7 +17,9 @@
 //! `f64`, `bool` or an aegis scalar of either integer (an instant, a count,
 //! an id). A field that is `stored` and nothing else, of any of these types,
 //! comes back with its document and is never searched:
-//! `.url = .{ .stored = .{} }`. A text field may set its BM25 parameters,
+//! `.url = .{ .stored = .{} }`. A field of any of these may be a `?T`, whose
+//! document may have no value there, or a `[]const T`, of any number of
+//! them; of texts, `[]const []const u8`. A text field may set its BM25 parameters,
 //! `.bm25 = .{ .k1 = 1.2, .b = 0.75 }` (those by default): they are read
 //! when a query is scored and never stored, so changing them changes
 //! scores and never makes an index `SchemaMismatch`. A declaration that
@@ -54,6 +56,16 @@ pub const ValueKind = enum {
     boolean,
 };
 
+/// How many values a document has in a field, as its Zig type says.
+pub const Arity = enum {
+    /// Always one: a `T`.
+    one,
+    /// One or none: a `?T`.
+    optional,
+    /// Any number, none among them: a `[]const T`.
+    many,
+};
+
 /// How a text field is cut into terms.
 pub const Analysis = enum {
     /// Unicode words (UAX #29), case-folded.
@@ -82,12 +94,24 @@ pub const Field = struct {
     /// `bytes` for a text and a keyword, a number (`columnValue`) for a
     /// numeric field, either for one that is only stored.
     value: ValueKind = .bytes,
+    arity: Arity = .one,
     /// Never stored: an index is opened with any.
     bm25: Bm25 = .{},
 
     /// Whether the field has terms, so a word finds it.
     pub fn hasTerms(f: Field) bool {
         return f.kind == .text or f.kind == .keyword;
+    }
+
+    /// Whether the field has a column.
+    pub fn hasColumn(f: Field) bool {
+        return f.kind == .numeric;
+    }
+
+    /// Whether a segment keeps which documents have a value in the field:
+    /// it is searched, and a document may have none.
+    pub fn keepsPresence(f: Field) bool {
+        return f.kind != .stored and f.arity != .one;
     }
 };
 
@@ -125,13 +149,13 @@ fn fieldOf(comptime Doc: type, comptime name: []const u8, comptime spec: anytype
     const kind = std.meta.stringToEnum(Kind, kinds[0]) orelse @compileError("probe: the field `" ++ name ++ "` is one of .text, .keyword, .numeric or .stored, not ." ++ kinds[0]);
     const options = @field(spec, kinds[0]);
     const T = @FieldType(Doc, name);
-    const value_kind = valueKind(T);
+    const value_kind = valueKind(ElementOf(T));
     switch (kind) {
-        .text, .keyword => if (value_kind != .bytes) @compileError("probe: the " ++ @tagName(kind) ++ " field `" ++ name ++ "` is a []const u8"),
-        .numeric => if (value_kind == null or value_kind == .bytes) @compileError("probe: the numeric field `" ++ name ++ "` is a u64, an i64, an f64, a bool or an aegis scalar of either integer"),
-        .stored => if (value_kind == null) @compileError("probe: the stored field `" ++ name ++ "` is a []const u8, a u64, an i64, an f64, a bool or an aegis scalar of either integer"),
+        .text, .keyword => if (value_kind != .bytes) @compileError("probe: the " ++ @tagName(kind) ++ " field `" ++ name ++ "` is a []const u8, a ?[]const u8 or a []const []const u8"),
+        .numeric => if (value_kind == null or value_kind == .bytes) @compileError("probe: the numeric field `" ++ name ++ "` is a u64, an i64, an f64, a bool or an aegis scalar of either integer, or a ? or a []const of one"),
+        .stored => if (value_kind == null) @compileError("probe: the stored field `" ++ name ++ "` is a []const u8, a u64, an i64, an f64, a bool or an aegis scalar of either integer, or a ? or a []const of one"),
     }
-    var field: Field = .{ .name = name, .kind = kind, .value = value_kind.?, .stored = kind == .stored };
+    var field: Field = .{ .name = name, .kind = kind, .value = value_kind.?, .arity = arityOf(T), .stored = kind == .stored };
     inline for (@typeInfo(@TypeOf(options)).@"struct".field_names) |option| {
         const value = @field(options, option);
         if (kind == .stored) {
@@ -162,6 +186,23 @@ fn fieldOf(comptime Doc: type, comptime name: []const u8, comptime spec: anytype
     }
     if (field.offsets and !field.positions) @compileError("probe: the field `" ++ name ++ "` keeps offsets only with its positions");
     return field;
+}
+
+/// How many values a field of `T` has.
+fn arityOf(comptime T: type) Arity {
+    if (T == ElementOf(T)) return .one;
+    return if (@typeInfo(T) == .optional) .optional else .many;
+}
+
+/// The type of one value of a field of `T`: what a `?` or a slice is of, or
+/// `T` itself. A `[]const u8` is one text.
+pub fn ElementOf(comptime T: type) type {
+    if (T == []const u8) return T;
+    return switch (@typeInfo(T)) {
+        .optional => |o| o.child,
+        .pointer => |p| if (T == []const p.child) p.child else T,
+        else => T,
+    };
 }
 
 /// What a value of `T` is held as, or null when no field is of `T`.

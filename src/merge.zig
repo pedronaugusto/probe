@@ -141,30 +141,25 @@ pub fn merge(gpa: Allocator, io: Io, schema: []const Schema.Field, term_bytes: u
     var ids: write.Ids = .init(inputs[0].segment.idKind());
     defer ids.deinit(gpa);
     const totals = try a.alloc(u64, schema.len);
-    const cols = try a.alloc([]u64, schema.len);
-    for (schema, m.lengths, totals, cols) |f, *l, *t, *c| {
+    for (schema, m.lengths, totals) |f, *l, *t| {
         l.* = if (f.kind == .text) try a.alloc(u32, docs) else &.{};
-        c.* = if (f.kind == .numeric) try a.alloc(u64, docs) else &.{};
         t.* = 0;
     }
-    for (inputs, m.maps, 0..) |in, map, i| {
-        var cursors = try a.alloc(?segment.columns.Cursor, schema.len);
-        for (cursors, in.segment.columns) |*cur, col| cur.* = if (col) |c| .init(c) else null;
+    for (inputs, m.maps) |in, map| {
         for (map, 0..) |to, d| {
             if (to == Merge.gone) continue;
             const doc: u32 = @intCast(d);
             try ids.append(gpa, in.segment.idOf(doc));
-            for (schema, 0..) |f, place| switch (f.kind) {
-                .text => {
-                    const l = in.segment.length(@intCast(place), doc);
-                    m.lengths[place][to] = l;
-                    totals[place] += l;
-                },
-                .numeric => cols[place][to] = cursors[place].?.get(doc) catch return m.refuse(i, .columns),
-                .keyword, .stored => {},
-            };
+            for (schema, 0..) |f, place| {
+                if (f.kind != .text) continue;
+                const l = in.segment.length(@intCast(place), doc);
+                m.lengths[place][to] = l;
+                totals[place] += l;
+            }
         }
     }
+    const cols = try a.alloc(write.Gathered, schema.len);
+    for (schema, cols, 0..) |f, *c, place| c.* = try mergeColumn(&m, a, f, @intCast(place), docs);
 
     // The postings, field by field, and the dictionary they lead to.
     var dictionary: std.ArrayList(u8) = .empty;
@@ -184,11 +179,11 @@ pub fn merge(gpa: Allocator, io: Io, schema: []const Schema.Field, term_bytes: u
     defer section.deinit(gpa);
     try put(&stream, dictionary.items);
     stream.end(.terms);
-    try write.appendLengths(gpa, &section, schema, try constSlices(u32, a, m.lengths), totals);
+    try write.appendLengths(gpa, &section, schema, try constSlices(a, m.lengths), totals);
     try put(&stream, section.items);
     stream.end(.lengths);
     section.clearRetainingCapacity();
-    try write.appendColumns(gpa, &section, schema, try constSlices(u64, a, cols));
+    try write.appendColumns(gpa, &section, schema, cols, docs);
     try put(&stream, section.items);
     stream.end(.columns);
     section.clearRetainingCapacity();
@@ -199,9 +194,32 @@ pub fn merge(gpa: Allocator, io: Io, schema: []const Schema.Field, term_bytes: u
     return docs;
 }
 
+/// What the columns section holds of the field `f` at `place`, of the live
+/// documents, `docs` of them, on `a`.
+fn mergeColumn(m: *Merge, a: Allocator, f: Schema.Field, place: u32, docs: u32) Error!write.Gathered {
+    var out: write.Gathered = .{};
+    if (!f.hasColumn() and !f.keepsPresence()) return out;
+    if (f.hasColumn()) try out.values.ensureTotalCapacity(a, docs);
+    for (m.inputs, m.maps, 0..) |in, map, i| {
+        var cursor: ?segment.columns.ValuesCursor = if (f.hasColumn()) .init(in.segment.valuesOf(place)) else null;
+        for (map, 0..) |to, d| {
+            if (to == Merge.gone) continue;
+            const doc: u32 = @intCast(d);
+            const has = in.segment.has(place, doc);
+            if (f.keepsPresence()) try out.open(a, f, to, has);
+            const c = if (cursor) |*c| c else continue;
+            var span = c.span(doc) catch return m.refuse(i, .columns);
+            if (!has) span.to = span.from;
+            for (span.from..span.to) |at| try out.values.append(a, c.column.get(at) catch return m.refuse(i, .columns));
+            try out.close(a, f, span.to - span.from);
+        }
+    }
+    return out;
+}
+
 /// `slices` as read-only, copied on `a`.
-fn constSlices(comptime T: type, a: Allocator, slices: []const []T) Allocator.Error![]const []const T {
-    const out = try a.alloc([]const T, slices.len);
+fn constSlices(a: Allocator, slices: []const []u32) Allocator.Error![]const []const u32 {
+    const out = try a.alloc([]const u32, slices.len);
     for (out, slices) |*o, s| o.* = s;
     return out;
 }

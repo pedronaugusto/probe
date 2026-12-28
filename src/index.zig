@@ -167,9 +167,13 @@ pub fn Index(comptime Doc: type) type {
             gpa: Allocator,
             limits: Limits,
             inner: InnerWriter,
+            /// Private: the values of a document's fields of several, while
+            /// it is added.
+            several: std.ArrayList(segment.write.Value) = .empty,
 
             /// Adds `doc`, copying what it keeps; `FieldTooLong` when its
-            /// text passes `Limits.document_bytes` or its text id
+            /// text passes `Limits.document_bytes` (each value of a field of
+            /// several counting 10 bytes more) or its text id
             /// `Limits.id_bytes`, before it is analyzed. One that fails adds
             /// nothing.
             pub fn add(w: *Writer, io: Io, doc: Doc) AddError!void {
@@ -224,28 +228,71 @@ pub fn Index(comptime Doc: type) type {
             /// Lets the lock go; what is not committed is dropped.
             pub fn deinit(w: *Writer, io: Io) void {
                 w.inner.deinit(io);
+                w.several.deinit(w.gpa);
                 w.gpa.destroy(w);
             }
 
-            fn documentOf(w: *const Writer, doc: *const Doc, out: *[fields.len]segment.write.Value) error{FieldTooLong}!void {
-                var text: u64 = 0;
-                inline for (fields, 0..) |f, i| {
+            /// `doc`'s values by field in `out`, valid until the next
+            /// document's; `FieldTooLong` when it passes what a document
+            /// holds.
+            fn documentOf(w: *Writer, doc: *const Doc, out: *[fields.len]segment.write.Value) (error{FieldTooLong} || Allocator.Error)!void {
+                var held: u64 = 0;
+                // Past the gaps between a field's texts, a place in it is
+                // still a `u32`.
+                var places: u64 = 0;
+                var count: usize = 0;
+                inline for (fields) |f| {
                     const value = @field(doc.*, f.name);
-                    out[i] = switch (f.kind) {
-                        .text => .{ .text = value },
-                        .keyword => .{ .keyword = value },
-                        .numeric => .{ .numeric = Schema.columnValue(value) },
-                        .stored => .{ .stored = if (f.value == .bytes) .{ .bytes = value } else .{ .numeric = Schema.columnValue(value) } },
-                    };
-                    if (f.value == .bytes) text += value.len;
+                    switch (f.arity) {
+                        .one => if (f.value == .bytes) {
+                            held += value.len;
+                        },
+                        .optional => if (value) |v| if (f.value == .bytes) {
+                            held += v.len;
+                        },
+                        .many => {
+                            count += value.len;
+                            held += @as(u64, value.len) * segment.store.value_bytes;
+                            places += @as(u64, value.len) * (segment.write.text_gap + 1);
+                            if (f.value == .bytes) for (value) |v| {
+                                held += v.len;
+                            };
+                        },
+                    }
                 }
-                if (text > @min(w.limits.document_bytes, segment.store.max_document_bytes)) return error.FieldTooLong;
+                if (held > @min(w.limits.document_bytes, segment.store.max_document_bytes)) return error.FieldTooLong;
+                if (places > std.math.maxInt(u32) - held) return error.FieldTooLong;
                 switch (keyOf(@field(doc.*, id_name))) {
                     .integer => {},
                     .text => |id| if (id.len > w.limits.id_bytes) return error.FieldTooLong,
                 }
+                // Room first, so the values stay where they are.
+                w.several.clearRetainingCapacity();
+                try w.several.ensureTotalCapacity(w.gpa, count);
+                inline for (fields, 0..) |f, i| {
+                    const value = @field(doc.*, f.name);
+                    out[i] = switch (f.arity) {
+                        .one => valueOf(f, value),
+                        .optional => if (value) |v| valueOf(f, v) else .none,
+                        .many => several: {
+                            const start = w.several.items.len;
+                            for (value) |v| w.several.appendAssumeCapacity(valueOf(f, v));
+                            break :several .{ .many = w.several.items[start..] };
+                        },
+                    };
+                }
             }
         };
+
+        /// One value of the field `f`, as a segment takes it.
+        fn valueOf(comptime f: Schema.Field, value: anytype) segment.write.Value {
+            return switch (f.kind) {
+                .text => .{ .text = value },
+                .keyword => .{ .keyword = value },
+                .numeric => .{ .numeric = Schema.columnValue(value) },
+                .stored => .{ .stored = if (f.value == .bytes) .{ .bytes = value } else .{ .numeric = Schema.columnValue(value) } },
+            };
+        }
 
         /// `id`, an `Id` or a document's id field, as the index holds it.
         fn keyOf(id: anytype) ids.Key {
@@ -274,7 +321,9 @@ pub fn Index(comptime Doc: type) type {
 
         pub const Sort = union(enum) {
             score,
-            /// By a numeric field's value.
+            /// By a numeric field's value: a document with several by its
+            /// least when ascending and its greatest when descending, one
+            /// with none last either way.
             field: struct { by: Field, order: enum { ascending, descending } = .ascending },
         };
 
@@ -399,14 +448,33 @@ pub fn Index(comptime Doc: type) type {
                 comptime var n = 0;
                 inline for (fields) |f| {
                     if (!f.stored) continue;
-                    const T = @FieldType(Doc, f.name);
-                    @field(out, f.name) = switch (values[n]) {
-                        .bytes => |b| if (f.value == .bytes) try arena.dupe(u8, b) else return error.Corrupt,
-                        .numeric => |v| if (f.value == .bytes) return error.Corrupt else try Schema.fromColumn(T, v),
-                    };
+                    @field(out, f.name) = try storedAs(@FieldType(Doc, f.name), f, values[n], arena);
                     n += 1;
                 }
                 return out;
+            }
+
+            /// What the store holds of the field `f` as its `T`, on `arena`.
+            fn storedAs(comptime T: type, comptime f: Schema.Field, value: segment.store.Value, arena: Allocator) StoredError!T {
+                if (f.arity == .one) return storedOne(T, f, value, arena);
+                const many = switch (value) {
+                    .many => |m| m,
+                    .bytes, .numeric => return error.Corrupt,
+                };
+                const E = Schema.ElementOf(T);
+                var each = many.each(f.value);
+                if (f.arity == .optional) return try storedOne(E, f, try each.next() orelse return null, arena);
+                const list = try arena.alloc(E, @intCast(many.count));
+                for (list) |*one| one.* = try storedOne(E, f, try each.next() orelse return error.Corrupt, arena);
+                return list;
+            }
+
+            fn storedOne(comptime E: type, comptime f: Schema.Field, value: segment.store.Value, arena: Allocator) StoredError!E {
+                return switch (value) {
+                    .bytes => |b| if (f.value == .bytes) try arena.dupe(u8, b) else error.Corrupt,
+                    .numeric => |v| if (f.value == .bytes) error.Corrupt else try Schema.fromColumn(E, v),
+                    .many => error.Corrupt,
+                };
             }
 
             /// A snapshot of the newest commit; this one stays as it is.
@@ -430,6 +498,12 @@ pub fn Index(comptime Doc: type) type {
                 if (r.inner.segments[ref.index].number() != ref.number) return error.StaleHit;
             }
         };
+
+        /// The type of one value of `field`: a `T`'s, a `?T`'s or a
+        /// `[]const T`'s is `T`.
+        pub fn ValueOf(comptime field: Field) type {
+            return Schema.ElementOf(@FieldType(Doc, @tagName(field)));
+        }
 
         /// The place of `field` among the declared ones, or null.
         fn fieldPlace(field: Field) ?u32 {
@@ -523,13 +597,22 @@ pub fn Index(comptime Doc: type) type {
                     return b.clauseOf(try query.parse.patternClause(&b.arena, fields, b.limits, placeOf(field), pattern));
                 }
 
-                /// The documents whose `field` lies from `min` to `max`,
-                /// both included; null for no bound. A NaN is in no range.
-                pub fn range(b: *Builder, comptime field: Field, min: ?@FieldType(Doc, @tagName(field)), max: ?@FieldType(Doc, @tagName(field))) Clause {
+                /// The documents whose `field`, or any of its values, lies
+                /// from `min` to `max`, both included; null for no bound. A
+                /// NaN is in no range.
+                pub fn range(b: *Builder, comptime field: Field, min: ?ValueOf(field), max: ?ValueOf(field)) Clause {
                     _ = b;
                     if (comptime fields[placeOf(field)].kind != .numeric) @compileError("probe: a range is of a numeric field, and `" ++ @tagName(field) ++ "` is not");
-                    const bounds = Schema.Bounds.of(@FieldType(Doc, @tagName(field)), min, max) orelse return .{ .node = .none };
+                    const bounds = Schema.Bounds.of(ValueOf(field), min, max) orelse return .{ .node = .none };
                     return .{ .node = .{ .range = .{ .field = placeOf(field), .min = bounds.min, .max = bounds.max } } };
+                }
+
+                /// The documents that have a value in `field`: every one
+                /// where its type is neither a `?` nor a slice of several.
+                /// An empty text is a value.
+                pub fn has(_: *Builder, comptime field: Field) Clause {
+                    if (comptime fields[placeOf(field)].kind == .stored) @compileError("probe: `" ++ @tagName(field) ++ "` is only stored, and is not searched");
+                    return .{ .node = .{ .has = placeOf(field) } };
                 }
 
                 pub fn all(_: *Builder) Clause {

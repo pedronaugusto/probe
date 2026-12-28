@@ -18,6 +18,8 @@
 //!   set of its terms' documents, at most `Limits.expansions` of them.
 //! - A range passes a column block whose least and greatest value lie
 //!   outside it whole.
+//! - The documents that have a value in a field are the set the segment
+//!   keeps of them.
 //! - A disjunction at the root runs block-max WAND for the best hits:
 //!   a block of postings whose bound from its impacts, with the bounds of
 //!   the other clauses there, cannot pass the worst hit held is passed
@@ -45,7 +47,9 @@ const Limits = @import("../Limits.zig");
 const sorting = @import("../sorting.zig");
 const Reader = @import("../Reader.zig");
 const segment = @import("../segment.zig");
-const fst = @import("../encoding.zig").fst;
+const encoding = @import("../encoding.zig");
+const fst = encoding.fst;
+const bitmap = encoding.bitmap;
 const spectra = @import("spectra");
 const pattern = @import("pattern.zig");
 const words = @import("../analysis/words.zig");
@@ -69,6 +73,8 @@ pub const Hit = struct {
     /// Its sort key when hits are sorted by a column: the value, or its
     /// complement for a descending sort, so the lowest ranks first.
     key: u64 = 0,
+    /// It has no value in that column, and ranks after every hit that has.
+    absent: bool = false,
 
     /// Whether `a` ranks before `b`: a higher score, or an equal one
     /// earlier in the snapshot.
@@ -82,6 +88,7 @@ pub const Hit = struct {
     /// and then by place in the snapshot.
     pub fn ranks(order: Order, a: Hit, b: Hit) bool {
         if (order == .score) return a.before(b);
+        if (a.absent != b.absent) return b.absent;
         if (a.key != b.key) return a.key < b.key;
         if (a.segment != b.segment) return a.segment < b.segment;
         return a.doc < b.doc;
@@ -93,7 +100,8 @@ pub const Order = union(enum) {
     /// Highest score first, equal scores by place in the snapshot.
     score,
     /// By the column of the numeric field at `field`, lowest first or
-    /// highest, equal values by place.
+    /// highest, equal values by place and a document with none last. One
+    /// with several stands by its lowest, or its highest when that is first.
     column: struct { field: u32, descending: bool = false },
 };
 
@@ -149,9 +157,9 @@ pub fn search(gpa: Allocator, io: Io, snapshot: *const Reader, root: *const Node
             try conjunctionSegment(&run, &best, &report, @intCast(place), s, it.kind.@"and");
             continue;
         }
-        var column: ?segment.columns.Cursor = switch (options.order) {
+        var column: ?columns.ValuesCursor = switch (options.order) {
             .score => null,
-            .column => |c| .init(s.read().column(c.field)),
+            .column => |c| .init(s.read().valuesOf(c.field)),
         };
         var doc: u32 = 0;
         while (true) : (doc += 1) {
@@ -162,8 +170,10 @@ pub fn search(gpa: Allocator, io: Io, snapshot: *const Reader, root: *const Node
             report.scored += 1;
             var hit: Hit = .{ .segment = @intCast(place), .doc = doc, .score = try it.score() };
             if (column) |*c| {
-                const v = try c.get(doc);
-                hit.key = if (options.order.column.descending) ~v else v;
+                const by = options.order.column;
+                const v = if (s.read().has(by.field, doc)) try c.extreme(doc, if (by.descending) .greatest else .least) else null;
+                hit.key = if (v) |x| if (by.descending) ~x else x else 0;
+                hit.absent = v == null;
             }
             try best.add(hit);
         }
@@ -489,6 +499,7 @@ const Plan = union(enum) {
     prefix: struct { term: Tree.Term, cut: bool },
     regex: struct { field: u32, compiled: *Compiled },
     range: Tree.Range,
+    has: u32,
     all,
     none,
     @"and": []const Plan,
@@ -528,6 +539,7 @@ fn planOf(arena: Allocator, io: Io, snapshot: *const Reader, stats: *const Stats
         },
         .regex => |x| .{ .regex = .{ .field = x.field, .compiled = try Compiled.of(arena, x) } },
         .range => |r| .{ .range = r },
+        .has => |place| if (schema[place].keepsPresence()) .{ .has = place } else .all,
         .all => .all,
         .none => .none,
         inline .@"and", .@"or" => |children, tag| {
@@ -805,7 +817,8 @@ const Phrase = struct {
     }
 };
 
-/// A prefix's documents in a segment.
+/// Documents of a segment: those of a prefix's terms, or those that have a
+/// value in a field.
 const Set = struct {
     words: []u64,
     count: u64,
@@ -827,22 +840,54 @@ const Set = struct {
 const Range = struct {
     segment: *const segment.read.Segment,
     range: Tree.Range,
-    cursor: columns.Cursor,
+    cursor: columns.ValuesCursor,
 
     fn seek(r: *Range, target: u32) Error!u32 {
+        if (r.cursor.starts != null) return r.seekAny(target);
         var doc = target;
         while (doc < r.segment.docs) {
             const block = doc / block_len;
-            const b = r.cursor.column.bounds(block);
-            if (b.max < r.range.min or b.min > r.range.max) {
-                doc = (block + 1) * block_len;
+            if (r.passes(block)) {
+                doc = std.math.mul(u32, block + 1, block_len) catch return done;
                 continue;
             }
-            const v = try r.cursor.get(doc);
-            if (v >= r.range.min and v <= r.range.max) return doc;
+            // A document without a value has one in the column all the same.
+            if (try r.holds(doc) and r.segment.has(r.range.field, doc)) return doc;
             doc += 1;
         }
         return done;
+    }
+
+    /// As `seek`, where a document has several values: one in the range is
+    /// enough.
+    fn seekAny(r: *Range, target: u32) Error!u32 {
+        var doc = target;
+        while (doc < r.segment.docs) : (doc += 1) {
+            const span = try r.cursor.span(doc);
+            var at = span.from;
+            while (at < span.to) {
+                const block = at / block_len;
+                if (r.passes(block)) {
+                    at = @min(span.to, (block * block_len) +| block_len);
+                    continue;
+                }
+                if (try r.holds(at)) return doc;
+                at += 1;
+            }
+        }
+        return done;
+    }
+
+    /// Whether no value of the column's block `block` is in the range.
+    fn passes(r: *const Range, block: usize) bool {
+        const b = r.cursor.column.column.bounds(block);
+        return b.max < r.range.min or b.min > r.range.max;
+    }
+
+    /// Whether value `at` of the column is in the range.
+    fn holds(r: *Range, at: usize) Error!bool {
+        const v = try r.cursor.column.get(at);
+        return v >= r.range.min and v <= r.range.max;
     }
 };
 
@@ -946,8 +991,14 @@ fn compileNode(r: *Run, seg: *const segment.read.Segment, plan: *const Plan) Err
         .regex => |x| try regexOf(r, seg, x.field, x.compiled),
         .range => |range| {
             const it = try arena.create(Range);
-            it.* = .{ .segment = seg, .range = range, .cursor = .init(seg.column(range.field)) };
+            it.* = .{ .segment = seg, .range = range, .cursor = .init(seg.valuesOf(range.field)) };
             return .{ .kind = .{ .range = it } };
+        },
+        .has => |place| {
+            const present = try bitmap.Bitmap.fromView(arena, seg.present[place].?);
+            const set = try arena.create(Set);
+            set.* = .{ .words = present.words, .count = present.count() };
+            return .{ .kind = .{ .set = set } };
         },
         .all => .{ .kind = .{ .all = seg.docs } },
         .none => .{ .kind = .none },

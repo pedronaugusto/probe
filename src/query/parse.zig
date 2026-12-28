@@ -29,6 +29,8 @@
 //!   for no bound; `field:5` the one value. A number is an integer, negative
 //!   only on a signed field; on a field of floats a decimal, `-2.5e3`; on one
 //!   of booleans `true` or `false`.
+//! - `field:*` is the documents that have a value in the field: all of them
+//!   where it has one always. An empty text is a value.
 //! - `*` alone (or `*:*`) matches every document; `^2.5` after a clause boosts it.
 //! - `\` takes the next byte as it is, so `\:`, `\*` and `\"` are plain.
 //!
@@ -312,8 +314,11 @@ const Parser = struct {
             return try p.node(.all);
         }
         if (p.text[p.at] == '*' and p.endsWord(p.at + 1)) {
-            p.at += 1;
-            return try p.node(.all);
+            const place = p.scope orelse {
+                p.at += 1;
+                return try p.node(.all);
+            };
+            return p.hasIn(place);
         }
         const start = p.at;
         const w = try p.word(p.scope == null);
@@ -331,6 +336,7 @@ const Parser = struct {
                 '[' => p.range(place),
                 '/' => p.patternIn(place),
                 else => v: {
+                    if (p.text[p.at] == '*' and p.endsWord(p.at + 1)) break :v p.hasIn(place);
                     const at = p.at;
                     const value = try p.word(false);
                     break :v p.valueIn(place, value, at);
@@ -339,6 +345,14 @@ const Parser = struct {
         }
         if (p.scope) |place| return p.valueIn(place, w, start);
         return p.anyDefault(w, start, null);
+    }
+
+    /// The `*` at the cursor: the documents that have a value in the field at
+    /// `place`.
+    fn hasIn(p: *Parser, place: u32) Error!?Node {
+        if (p.schema[place].kind == .stored) return p.fail(p.at, .wrong_kind, error.Invalid);
+        p.at += 1;
+        return try p.node(.{ .has = place });
     }
 
     fn group(p: *Parser) Error!?Node {

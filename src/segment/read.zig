@@ -23,6 +23,7 @@ const postings = @import("postings.zig");
 const positions = @import("positions.zig");
 const terms = @import("terms.zig");
 const columns = @import("columns.zig");
+const bitmap = @import("../encoding/bitmap.zig");
 const store = @import("store.zig");
 const source_mod = @import("source.zig");
 const files = @import("files.zig");
@@ -134,8 +135,11 @@ pub const Segment = struct {
     postings: Source,
     /// By place; a field that is not text has none.
     lengths: []?Lengths,
-    /// By place; a field that is not numeric has none.
-    columns: []?columns.Column,
+    /// By place; a field without a column has none.
+    columns: []?columns.Values,
+    /// By place, the documents that have a value; a field that does not
+    /// keep it has none.
+    present: []?bitmap.View,
     stored: store.Store,
     ids: Ids,
     /// Each document added after another with its id, and that one: pairs
@@ -164,10 +168,13 @@ pub const Segment = struct {
         @memset(lengths, null);
         try readLengths(bodies.lengths, schema, docs, lengths);
 
-        const cols = try gpa.alloc(?columns.Column, schema.len);
+        const cols = try gpa.alloc(?columns.Values, schema.len);
         errdefer gpa.free(cols);
         @memset(cols, null);
-        try readColumns(bodies.columns, schema, docs, cols);
+        const present = try gpa.alloc(?bitmap.View, schema.len);
+        errdefer gpa.free(present);
+        @memset(present, null);
+        try readColumns(bodies.columns, schema, docs, cols, present);
 
         const dictionary = try terms.Dictionary.parse(bodies.terms, @intCast(schema.len));
         var stored = try store.Store.parse(gpa, io, bodies.store, docs, schema, max_block);
@@ -179,6 +186,7 @@ pub const Segment = struct {
             .postings = bodies.postings,
             .lengths = lengths,
             .columns = cols,
+            .present = present,
             .stored = stored,
             .ids = ids,
             .earlier = earlier,
@@ -189,21 +197,33 @@ pub const Segment = struct {
     pub fn deinit(s: *Segment, gpa: Allocator) void {
         gpa.free(s.lengths);
         gpa.free(s.columns);
+        gpa.free(s.present);
         s.stored.deinit(gpa);
     }
 
-    fn readColumns(body: []const u8, schema: []const Schema.Field, docs: u32, out: []?columns.Column) Error!void {
+    fn readColumns(body: []const u8, schema: []const Schema.Field, docs: u32, out: []?columns.Values, present: []?bitmap.View) Error!void {
         var at: usize = 0;
         var numeric: u32 = 0;
-        for (schema) |f| numeric += @intFromBool(f.kind == .numeric);
+        for (schema) |f| numeric += @intFromBool(f.hasColumn());
         if (try varint.read(body, &at) != numeric) return error.Corrupt;
         var before: ?usize = null;
         for (0..numeric) |_| {
             const place: usize = @intCast(try varint.readAtMost(body, &at, schema.len -| 1));
-            if (schema[place].kind != .numeric) return error.Corrupt;
+            if (!schema[place].hasColumn()) return error.Corrupt;
             if (before) |b| if (place <= b) return error.Corrupt;
             before = place;
-            out[place] = try columns.Column.parse(try varint.readBytes(body, &at), docs);
+            const first = try varint.readBytes(body, &at);
+            out[place] = if (schema[place].arity == .many)
+                try .parse(first, try varint.readBytes(body, &at), docs)
+            else
+                .{ .column = try .parse(first, docs) };
+        }
+        for (schema, present) |f, *p| {
+            if (!f.keepsPresence()) continue;
+            const len = bitmap.bytesFor(docs);
+            if (len > body.len - at) return error.Corrupt;
+            p.* = try .parse(body[at..][0..len], docs);
+            at += len;
         }
         if (at != body.len) return error.Corrupt;
     }
@@ -215,9 +235,21 @@ pub const Segment = struct {
         return s.stored.read(io, gpa, doc, buffer, out);
     }
 
-    /// The column of the numeric field at `place`.
+    /// The column of the field at `place`, one with a column: a document's
+    /// value each, or its values by `valuesOf`.
     pub fn column(s: *const Segment, place: u32) columns.Column {
+        return s.columns[place].?.column;
+    }
+
+    /// The values of the field at `place`, one with a column, by document.
+    pub fn valuesOf(s: *const Segment, place: u32) columns.Values {
         return s.columns[place].?;
+    }
+
+    /// Whether `doc` has a value in the field at `place`, one that is
+    /// searched.
+    pub fn has(s: *const Segment, place: u32, doc: u32) bool {
+        return if (s.present[place]) |p| p.has(doc) else true;
     }
 
     fn readLengths(body: []const u8, schema: []const Schema.Field, docs: u32, out: []?Lengths) Error!void {

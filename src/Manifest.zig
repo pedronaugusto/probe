@@ -64,9 +64,10 @@ pub const Field = struct {
     analysis: Schema.Analysis = .words,
     stored: bool = false,
     value: Schema.ValueKind = .bytes,
+    arity: Schema.Arity = .one,
 
     pub fn of(f: Schema.Field) Field {
-        return .{ .name = f.name, .kind = f.kind, .positions = f.positions, .offsets = f.offsets, .analysis = f.analysis, .stored = f.stored, .value = f.value };
+        return .{ .name = f.name, .kind = f.kind, .positions = f.positions, .offsets = f.offsets, .analysis = f.analysis, .stored = f.stored, .value = f.value, .arity = f.arity };
     }
 };
 
@@ -248,7 +249,7 @@ fn firstDifference(got: []const Field, want: []const Field) ?usize {
         const g = got[place];
         const w = want[place];
         if (!std.mem.eql(u8, g.name, w.name) or g.kind != w.kind or g.positions != w.positions or
-            g.offsets != w.offsets or g.analysis != w.analysis or g.stored != w.stored or g.value != w.value) return place;
+            g.offsets != w.offsets or g.analysis != w.analysis or g.stored != w.stored or g.value != w.value or g.arity != w.arity) return place;
     }
     return if (got.len == want.len) null else @min(got.len, want.len);
 }

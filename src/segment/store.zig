@@ -6,7 +6,9 @@
 //! asked for.
 //!
 //! A document's values, in the order of the stored fields: bytes as their
-//! length and themselves, a number as its column value, each a varint. The store's section:
+//! length and themselves, a number as its column value, each a varint. A
+//! field that may have none or several has the count of its values first, a
+//! varint. The store's section:
 //!
 //!     data         the blocks, each an LZ4 block
 //!     table        per block: its first document and its length decoded,
@@ -46,13 +48,20 @@ pub const max_document_bytes = 2 * 1024 * 1024 * 1024 - 1024 * 1024;
 /// The most a block decodes to in a store of documents of `schema` that
 /// hold at most `document_bytes` of text each: a block still short of
 /// `block_bytes` and the document that closes it, each of its values with
-/// the varint of its length, or as one.
+/// the varint of its length, or as one, and the count of a field's that may
+/// have none or several. A document of several counts `value_bytes` more
+/// for each in what it holds.
 pub fn maxBlock(schema: []const Schema.Field, document_bytes: u32) u32 {
     var values: u64 = 0;
-    for (schema) |f| values += @intFromBool(f.stored);
+    for (schema) |f| if (f.stored) {
+        values += if (f.arity == .one) 1 else 2;
+    };
     const most = (block_bytes - 1) + @as(u64, @min(document_bytes, max_document_bytes)) + values * varint.max_bytes;
     return @intCast(@min(most, std.math.maxInt(u32)));
 }
+
+/// What a value takes beside its bytes, at most.
+pub const value_bytes = varint.max_bytes;
 
 const entry_bytes = 20;
 
@@ -60,7 +69,50 @@ const entry_bytes = 20;
 pub const Value = union(enum) {
     bytes: []const u8,
     numeric: u64,
+    /// Those of a field that may have none or several.
+    many: Many,
 };
+
+/// The values of a field that may have none or several, as the store holds
+/// them.
+pub const Many = struct {
+    count: u64,
+    /// The values, each as it is written.
+    raw: []const u8,
+
+    /// The values in turn, of a field whose values are `kind`.
+    pub fn each(m: Many, kind: Schema.ValueKind) Each {
+        return .{ .raw = m.raw, .kind = kind, .left = m.count };
+    }
+
+    pub const Each = struct {
+        raw: []const u8,
+        kind: Schema.ValueKind,
+        left: u64,
+        at: usize = 0,
+
+        pub fn next(e: *Each) Error!?Value {
+            if (e.left == 0) return null;
+            e.left -= 1;
+            return try readOne(e.raw, &e.at, e.kind);
+        }
+    };
+};
+
+/// Appends one value to `out` as the store holds it: bytes or a number.
+pub fn append(gpa: Allocator, out: *std.ArrayList(u8), value: Value) Allocator.Error!void {
+    switch (value) {
+        .bytes => |b| {
+            try varint.append(gpa, out, b.len);
+            try out.appendSlice(gpa, b);
+        },
+        .numeric => |n| try varint.append(gpa, out, n),
+        .many => |m| {
+            try varint.append(gpa, out, m.count);
+            try out.appendSlice(gpa, m.raw);
+        },
+    }
+}
 
 /// The store being written, a document at a time.
 pub const Writer = struct {
@@ -92,13 +144,7 @@ pub const Writer = struct {
     pub fn add(w: *Writer, values: []const Value) Allocator.Error!void {
         const before = w.raw.items.len;
         errdefer w.raw.shrinkRetainingCapacity(before);
-        for (values) |v| switch (v) {
-            .bytes => |b| {
-                try varint.append(w.gpa, &w.raw, b.len);
-                try w.raw.appendSlice(w.gpa, b);
-            },
-            .numeric => |n| try varint.append(w.gpa, &w.raw, n),
-        };
+        for (values) |v| try append(w.gpa, &w.raw, v);
         w.docs += 1;
         errdefer w.docs -= 1;
         if (w.raw.items.len >= block_bytes) try w.close();
@@ -256,7 +302,7 @@ pub const Store = struct {
         var slot: usize = 0;
         for (s.fields) |f| {
             if (!f.stored) continue;
-            out[slot] = try readValue(raw, at, f.value);
+            out[slot] = try readValue(raw, at, f);
             slot += 1;
         }
     }
@@ -294,7 +340,7 @@ pub const Store = struct {
             var slot: usize = 0;
             for (s.fields) |f| {
                 if (!f.stored) continue;
-                const value = try readValue(buffer.items, &at, f.value);
+                const value = try readValue(buffer.items, &at, f);
                 if (d == doc) out[slot] = value;
                 slot += 1;
             }
@@ -303,7 +349,18 @@ pub const Store = struct {
     }
 };
 
-fn readValue(raw: []const u8, at: *usize, kind: Schema.ValueKind) Error!Value {
+/// What a document has in the field `f`: its value, or its values where it
+/// may have none or several, each checked to lie in `raw`.
+fn readValue(raw: []const u8, at: *usize, f: Schema.Field) Error!Value {
+    if (f.arity == .one) return readOne(raw, at, f.value);
+    // A value takes a byte at least.
+    const count = try varint.readAtMost(raw, at, if (f.arity == .optional) 1 else raw.len);
+    const start = at.*;
+    for (0..@intCast(count)) |_| _ = try readOne(raw, at, f.value);
+    return .{ .many = .{ .count = count, .raw = raw[start..at.*] } };
+}
+
+fn readOne(raw: []const u8, at: *usize, kind: Schema.ValueKind) Error!Value {
     return switch (kind) {
         .bytes => .{ .bytes = try varint.readBytes(raw, at) },
         .unsigned, .signed, .float, .boolean => .{ .numeric = try varint.read(raw, at) },

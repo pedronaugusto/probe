@@ -210,7 +210,8 @@ pub const Snapshot = struct {
                 const v = d.values[r.field].numeric;
                 return if (v >= r.min and v <= r.max) 1 else null;
             },
-            .all => return 1,
+            // Every field here has one value.
+            .has, .all => return 1,
             .none => return null,
             .@"and" => |children| {
                 var sum: f32 = 0;

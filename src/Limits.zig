@@ -5,7 +5,8 @@
 //! This file is internal. `probe.zig` is the package.
 
 /// The most bytes of text one document's fields hold together
-/// (`error.FieldTooLong` past it, before it is analyzed), and never 2 GiB.
+/// (`error.FieldTooLong` past it, before it is analyzed), each value of a
+/// field of several counting 10 bytes more, and never 2 GiB.
 /// An index records it and is opened with the same (`error.SchemaMismatch`
 /// otherwise).
 document_bytes: u32 = 16 * 1024 * 1024,

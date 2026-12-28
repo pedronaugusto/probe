@@ -123,3 +123,34 @@ test "a field's values are what its type is, and one only stored has no terms" {
     for (S.all[2..]) |f| try testing.expect(f.kind == .stored and f.stored and !f.hasTerms());
     try testing.expect(!S.all[0].stored and S.all[1].stored);
 }
+
+const Several = struct {
+    seq: u64,
+    labels: []const []const u8,
+    marks: []const i64,
+    grade: ?f64,
+    title: ?[]const u8,
+    raw: []const u8,
+
+    pub const probe = .{ .id = .seq, .fields = .{
+        .labels = .{ .keyword = .{} },
+        .marks = .{ .numeric = .{} },
+        .grade = .{ .numeric = .{} },
+        .title = .{ .text = .{} },
+        .raw = .{ .stored = .{} },
+    } };
+};
+
+test "a field's type says how many values a document has in it" {
+    const S = Schema.Of(Several);
+    const arities = [_]Schema.Arity{ .many, .many, .optional, .optional, .one };
+    const values = [_]Schema.ValueKind{ .bytes, .signed, .float, .bytes, .bytes };
+    for (S.all, arities, values) |f, arity, value| {
+        try expect.equal(arity, f.arity);
+        try expect.equal(value, f.value);
+        try expect.equal(arity != .one, f.keepsPresence());
+    }
+    try expect.equal([]const u8, Schema.ElementOf([]const u8));
+    try expect.equal([]const u8, Schema.ElementOf([]const []const u8));
+    try expect.equal(f64, Schema.ElementOf(?f64));
+}

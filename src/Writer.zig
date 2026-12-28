@@ -310,13 +310,8 @@ fn passOver(io: Io, err: (AddError || Opened.OpenError || PruneError)) void {
 fn hold(w: *Writer, doc: write.Document) Allocator.Error!void {
     if (w.building == null) w.building = try .init(w.gpa, w.schema, w.options.id, w.options.term_bytes);
     _ = try w.building.?.add(doc);
-    for (doc.values) |v| w.building_bytes += switch (v) {
-        .text, .keyword => |bytes| bytes.len,
-        .numeric => 8,
-        .stored => |kept| switch (kept) {
-            .bytes => |bytes| bytes.len,
-            .numeric => 8,
-        },
+    for (doc.values) |*value| for (value.each()) |v| {
+        w.building_bytes += if (v.bytes()) |bytes| bytes.len else 8;
     };
     w.building_bytes += switch (doc.id) {
         .integer => 0,

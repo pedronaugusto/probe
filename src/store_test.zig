@@ -61,6 +61,7 @@ fn againstValues(files: *Files, case: *shakedown.Case) anyerror!void {
         for (values[doc], out) |want, got| switch (want) {
             .bytes => |b| try expect.equalSlices(u8, b, got.bytes),
             .numeric => |n| try expect.equal(n, got.numeric),
+            .many => unreachable, // unreachable: this schema's fields have one value
         };
     }
 }
@@ -189,4 +190,68 @@ fn tableFlip(_: void, case: *shakedown.Case) anyerror!void {
 
 test "a store whose table has any one bit changed is refused when parsed" {
     try shakedown.check(testing.allocator, {}, tableFlip, .{ .seed = 0x7461626c, .cases = 1000 });
+}
+
+const several = [_]Schema.Field{
+    .{ .name = "labels", .kind = .stored, .arity = .many, .stored = true },
+    .{ .name = "marks", .kind = .stored, .value = .unsigned, .arity = .many, .stored = true },
+    .{ .name = "grade", .kind = .stored, .value = .unsigned, .arity = .optional, .stored = true },
+};
+
+/// The section of a store whose blocks hold `raw` as one document.
+fn sectionOf(raw: []const u8) !std.ArrayList(u8) {
+    const gpa = testing.allocator;
+    var w: store.Writer = try .init(gpa);
+    defer w.deinit();
+    // Bytes as they are: the count of no value, and what follows it.
+    try w.add(&.{.{ .many = .{ .count = raw[0], .raw = raw[1..] } }});
+    var body: std.ArrayList(u8) = .empty;
+    errdefer body.deinit(gpa);
+    try w.finish(&body);
+    return body;
+}
+
+test "none or several stored values read back by their count, and a count that lies is refused" {
+    const gpa = testing.allocator;
+    const Case = struct { raw: []const u8, reads: bool };
+    for ([_]Case{
+        // Two texts, one number of two bytes, none.
+        .{ .raw = &.{ 2, 1, 'a', 0, 1, 0x80, 1, 0 }, .reads = true },
+        .{ .raw = &.{ 0, 0, 1, 5 }, .reads = true },
+        // Three texts where two follow and the rest are numbers.
+        .{ .raw = &.{ 0x7f, 1, 'a', 0, 0, 0 }, .reads = false },
+        // Two values of an optional field.
+        .{ .raw = &.{ 0, 0, 2, 5, 5 }, .reads = false },
+        // A text longer than the block.
+        .{ .raw = &.{ 1, 9, 'a', 0, 0 }, .reads = false },
+        // Bytes after the last value.
+        .{ .raw = &.{ 0, 0, 0, 0 }, .reads = false },
+    }) |case| {
+        var body = try sectionOf(case.raw);
+        defer body.deinit(gpa);
+        var st = try store.Store.parse(gpa, io, .{ .memory = body.items }, 1, &several, max_block);
+        defer st.deinit(gpa);
+        var buffer: std.ArrayList(u8) = .empty;
+        defer buffer.deinit(gpa);
+        var out: [several.len]store.Value = undefined;
+        if (!case.reads) {
+            try expect.failure(error.Corrupt, st.read(io, gpa, 0, &buffer, &out));
+            continue;
+        }
+        try st.read(io, gpa, 0, &buffer, &out);
+        if (case.raw[0] == 0) {
+            try expect.equal(@as(u64, 0), out[0].many.count);
+            var one = out[2].many.each(.unsigned);
+            try expect.equal(@as(u64, 5), (try one.next()).?.numeric);
+            try expect.equal(null, try one.next());
+            continue;
+        }
+        var texts = out[0].many.each(.bytes);
+        try testing.expectEqualStrings("a", (try texts.next()).?.bytes);
+        try testing.expectEqualStrings("", (try texts.next()).?.bytes);
+        try expect.equal(null, try texts.next());
+        var marks = out[1].many.each(.unsigned);
+        try expect.equal(@as(u64, 128), (try marks.next()).?.numeric);
+        try expect.equal(@as(u64, 0), out[2].many.count);
+    }
 }

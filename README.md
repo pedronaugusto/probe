@@ -107,7 +107,9 @@ the field a `.keyword` too. A hit's id lives until `Hits.deinit`, after the read
 A field is `.text` (searched by its words), `.keyword` (by its bytes whole), `.numeric` (`u64`,
 `i64`, `f64`, `bool` or an aegis scalar of either integer: ranges and sorting), or only
 `.stored`, given back with its document and never searched. Any of the first three is given back
-too with `.stored = true`.
+too with `.stored = true`. Any may be a `?T`, for a document that has no value there, or a
+`[]const T` for one that has several: `labels: []const []const u8` is searched by any of its
+labels, and `labels:*` finds the documents that have one.
 
 A query is read from the query language (`Query.parse`) or built in code (`Query.Builder`):
 terms, phrases with slop, prefixes, regex terms, numeric ranges, and, or, not and boosts. A

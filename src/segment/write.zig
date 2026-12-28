@@ -6,7 +6,10 @@
 //! A document comes as its values, one per field of the schema in order,
 //! and its id. A text field's value is analyzed (`analysis/Pipeline.zig`)
 //! and each token counted against its term: a posting per document, its
-//! frequency, and its position and offsets when the field keeps them. A
+//! frequency, and its position and offsets when the field keeps them. The
+//! texts of a field of several are analyzed one after the other, each
+//! `text_gap` positions past the one before, so no phrase runs from one into
+//! the next. A
 //! keyword field's value is one term, its bytes cut to the longest term. A
 //! document's length in a text field is its count of tokens there.
 //!
@@ -26,7 +29,11 @@
 //!               endian so their order is the ids', to its last document
 //!     columns   the numeric fields, a varint; per numeric field, rising by
 //!               place: its place and its column's length, varints, and
-//!               its column (`columns.zig`)
+//!               its column (`columns.zig`); one of several values has where
+//!               each document's start before them, a column's length and a
+//!               column too; then, per searched field that may lack a value
+//!               (`Schema.Field.keepsPresence`), rising by place, the
+//!               documents that have one (`bitmap.zig`)
 //!     store     the stored fields' values (`store.zig`)
 //!
 //! The term dictionary, postings and positions are `terms.zig`'s,
@@ -41,6 +48,7 @@ const IdKind = @import("../ids.zig").Kind;
 const IdKey = @import("../ids.zig").Key;
 const fst = @import("../encoding/fst.zig");
 const varint = @import("../encoding/varint.zig");
+const bitmap = @import("../encoding/bitmap.zig");
 const sorting = @import("../sorting.zig");
 const files = @import("files.zig");
 const postings = @import("postings.zig");
@@ -51,13 +59,52 @@ const terms = @import("terms.zig");
 
 const Allocator = std.mem.Allocator;
 
-/// A field's value in a document.
+/// The positions between the last token of one text of a field and the first
+/// of the next.
+pub const text_gap = 100;
+
+/// A field's value in a document, or its values.
 pub const Value = union(enum) {
     text: []const u8,
     keyword: []const u8,
     numeric: u64,
-    /// Of a field that is only stored.
+    /// Of a field that is only stored: bytes or a number.
     stored: store.Value,
+    /// No value, in a field that may have none.
+    none,
+    /// The values of a field of several, each one of the four above.
+    many: []const Value,
+
+    /// The values, none to several.
+    pub fn each(v: *const Value) []const Value {
+        return switch (v.*) {
+            .none => &.{},
+            .many => |list| list,
+            else => v[0..1],
+        };
+    }
+
+    /// The value's bytes, or null for a number.
+    pub fn bytes(v: Value) ?[]const u8 {
+        return switch (v) {
+            .text, .keyword => |b| b,
+            .numeric, .none, .many => null,
+            .stored => |s| switch (s) {
+                .bytes => |b| b,
+                .numeric, .many => null,
+            },
+        };
+    }
+
+    /// As the store holds it.
+    fn kept(v: Value) store.Value {
+        return switch (v) {
+            .text, .keyword => |b| .{ .bytes = b },
+            .numeric => |n| .{ .numeric = n },
+            .stored => |s| s,
+            .none, .many => aegis.assert.never("one value of a field is not several"),
+        };
+    }
 };
 
 /// A document: its id, and a value for each field of the schema, in order.
@@ -222,7 +269,61 @@ const Field = struct {
     terms: std.ArrayList(Term) = .empty,
     lengths: std.ArrayList(u32) = .empty,
     total: u64 = 0,
-    column: std.ArrayList(u64) = .empty,
+    column: Gathered = .{},
+};
+
+/// What a segment's columns section holds of a field, gathered document by
+/// document: its column's values, where each document's start when it may
+/// have several, and which documents have one when they may have none.
+pub const Gathered = struct {
+    values: std.ArrayList(u64) = .empty,
+    /// Of a field of several values: 0, then where each document's end.
+    starts: std.ArrayList(u64) = .empty,
+    /// Of a field that keeps it, a bit for each document, 64 a word.
+    present: std.ArrayList(u64) = .empty,
+
+    pub fn deinit(g: *Gathered, gpa: Allocator) void {
+        g.values.deinit(gpa);
+        g.starts.deinit(gpa);
+        g.present.deinit(gpa);
+    }
+
+    /// Starts document `doc`, the next, of a field that may have none or
+    /// several: whether it `has` a value. What it has in a column goes to
+    /// `values`, then `close`.
+    pub fn open(g: *Gathered, gpa: Allocator, field: Schema.Field, doc: u32, has: bool) Allocator.Error!void {
+        aegis.assert.invariant(field.keepsPresence(), "a field of one value a document has it always");
+        if (doc % 64 == 0) try g.present.append(gpa, 0);
+        if (has) g.present.items[doc / 64] |= @as(u64, 1) << @intCast(doc % 64);
+        if (field.arity == .many and g.starts.items.len == 0) try g.starts.append(gpa, 0);
+    }
+
+    /// Ends the document of a field with a column, `count` values of which
+    /// went to `values`. One without a value repeats the one before it, or
+    /// is 0, so its place in the column costs nothing.
+    pub fn close(g: *Gathered, gpa: Allocator, field: Schema.Field, count: usize) Allocator.Error!void {
+        switch (field.arity) {
+            .one => aegis.assert.invariant(count == 1, "a document has a value in a field of one"),
+            .optional => {
+                aegis.assert.invariant(count <= 1, "a document has a value or none in an optional field");
+                if (count == 0) try g.values.append(gpa, g.values.last() orelse 0);
+            },
+            .many => try g.starts.append(gpa, g.values.items.len),
+        }
+    }
+
+    /// Drops what was gathered of document `doc`, the last.
+    fn undo(g: *Gathered, field: Schema.Field, doc: u32) void {
+        if (g.present.items.len > doc / 64) {
+            if (doc % 64 == 0) g.present.items.len = doc / 64 else g.present.items[doc / 64] &= ~(@as(u64, 1) << @intCast(doc % 64));
+        }
+        const docs: usize = doc;
+        if (field.arity == .many) {
+            if (g.starts.items.len == 0) return;
+            g.starts.items.len = @min(g.starts.items.len, docs + 1);
+            g.values.items.len = @intCast(g.starts.items[g.starts.items.len - 1]);
+        } else g.values.items.len = @min(g.values.items.len, docs);
+    }
 };
 
 /// A segment being built.
@@ -239,8 +340,10 @@ pub const Builder = struct {
     /// below the value are deleted.
     deleted: Deleted = .empty,
     store: store.Writer,
-    /// A document's stored values, gathered for the store.
+    /// A document's stored values, gathered for the store, and those of its
+    /// fields that may have none or several as the store holds them.
     stored: []store.Value,
+    encoded: std.ArrayList(u8) = .empty,
 
     const Deleted = std.HashMapUnmanaged(u32, u32, Ids.ByDoc, std.hash_map.default_max_load_percentage);
 
@@ -271,6 +374,7 @@ pub const Builder = struct {
         b.deleted.deinit(b.gpa);
         b.store.deinit();
         b.gpa.free(b.stored);
+        b.encoded.deinit(b.gpa);
         b.arena.deinit();
     }
 
@@ -283,42 +387,67 @@ pub const Builder = struct {
         errdefer b.undo();
         const by_doc: Ids.ByDoc = .{ .ids = &b.ids };
         try b.deleted.ensureUnusedCapacityContext(b.gpa, 1, by_doc);
-        for (b.schema, b.fields, doc.values) |schema, *field, value| switch (value) {
-            .text => |text| {
-                aegis.assert.invariant(schema.kind == .text, "a text value is a text field's");
-                const count = switch (schema.analysis) {
-                    inline else => |analysis| try b.analyze(Pipeline.Of(analysis), schema, field, id, text),
-                };
-                try field.lengths.append(b.gpa, count);
-                field.total += count;
-            },
-            .keyword => |bytes| {
-                aegis.assert.invariant(schema.kind == .keyword, "a keyword value is a keyword field's");
-                try b.note(field, bytes[0..@min(bytes.len, b.term_buffer.len)], id, null);
-            },
-            .numeric => |number| {
-                aegis.assert.invariant(schema.kind == .numeric, "a numeric value is a numeric field's");
-                try field.column.append(b.gpa, number);
-            },
-            .stored => aegis.assert.invariant(schema.kind == .stored, "a value only stored is of a field only stored"),
-        };
-        var n: usize = 0;
-        for (b.schema, doc.values) |schema, value| {
-            if (!schema.stored) continue;
-            b.stored[n] = switch (value) {
-                .text, .keyword => |bytes| .{ .bytes = bytes },
-                .numeric => |number| .{ .numeric = number },
-                .stored => |kept| kept,
-            };
-            n += 1;
-        }
+        for (b.schema, b.fields, doc.values) |schema, *field, *value| try b.gather(schema, field, id, value);
+        const stored = try b.storedOf(doc.values);
         try b.ids.append(b.gpa, doc.id);
         // The store last: a block it closes is not opened again.
-        try b.store.add(b.stored[0..n]);
+        try b.store.add(stored);
         const first = b.deleted.getOrPutAssumeCapacityContext(id, by_doc);
         if (!first.found_existing) first.value_ptr.* = 0;
         b.docs += 1;
         return id;
+    }
+
+    /// Gathers what document `doc` has in `field`.
+    fn gather(b: *Builder, schema: Schema.Field, field: *Field, doc: u32, value: *const Value) Allocator.Error!void {
+        const values = value.each();
+        switch (schema.arity) {
+            .one => aegis.assert.invariant(values.len == 1, "a document has a value in a field of one"),
+            .optional => aegis.assert.invariant(values.len <= 1, "a document has a value or none in an optional field"),
+            .many => {},
+        }
+        if (schema.keepsPresence()) try field.column.open(b.gpa, schema, doc, values.len > 0);
+        switch (schema.kind) {
+            .text => {
+                var at: Start = .{};
+                for (values) |v| switch (schema.analysis) {
+                    inline else => |analysis| try b.analyze(Pipeline.Of(analysis), schema, field, doc, v.text, &at),
+                };
+                try field.lengths.append(b.gpa, at.count);
+                field.total += at.count;
+            },
+            .keyword => for (values) |v| try b.note(field, v.keyword[0..@min(v.keyword.len, b.term_buffer.len)], doc, .once),
+            .numeric => {
+                for (values) |v| try field.column.values.append(b.gpa, v.numeric);
+                try field.column.close(b.gpa, schema, values.len);
+            },
+            .stored => {},
+        }
+    }
+
+    /// The stored values among `values`, for the store; valid until the
+    /// next document's.
+    fn storedOf(b: *Builder, values: []const Value) Allocator.Error![]const store.Value {
+        // Room first, so what is encoded stays where it is.
+        var most: usize = 0;
+        for (b.schema, values) |schema, *value| {
+            if (!schema.stored or schema.arity == .one) continue;
+            for (value.each()) |v| most += store.value_bytes + if (v.bytes()) |bytes| bytes.len else 0;
+        }
+        b.encoded.clearRetainingCapacity();
+        try b.encoded.ensureTotalCapacity(b.gpa, most);
+        var n: usize = 0;
+        for (b.schema, values) |schema, *value| {
+            if (!schema.stored) continue;
+            b.stored[n] = if (schema.arity == .one) value.kept() else many: {
+                const start = b.encoded.items.len;
+                const each = value.each();
+                for (each) |v| try store.append(b.gpa, &b.encoded, v.kept());
+                break :many .{ .many = .{ .count = each.len, .raw = b.encoded.items[start..] } };
+            };
+            n += 1;
+        }
+        return b.stored[0..n];
     }
 
     /// Deletes the documents of `id` below `docs`, no fewer than an earlier
@@ -370,25 +499,41 @@ pub const Builder = struct {
                 field.terms.shrinkRetainingCapacity(kept);
             }
             if (field.lengths.items.len > b.docs) field.total -= field.lengths.pop().?;
-            if (field.column.items.len > b.docs) _ = field.column.pop();
+            field.column.undo(schema, b.docs);
         }
         b.ids.shrink(b.docs);
     }
 
-    fn analyze(b: *Builder, comptime Tokens: type, schema: Schema.Field, field: *Field, doc: u32, text: []const u8) Allocator.Error!u32 {
+    /// Where a document's next text starts in its field: its first
+    /// position and byte, after `count` tokens.
+    const Start = struct { count: u32 = 0, position: u32 = 0, byte: u32 = 0 };
+
+    /// Counts the tokens of `text`, which starts at `at.*`, `at` moved to
+    /// where a text after it starts. A document's texts and the gaps between
+    /// them are counted before it is added, so no place passes a `u32`.
+    fn analyze(b: *Builder, comptime Tokens: type, schema: Schema.Field, field: *Field, doc: u32, text: []const u8, at: *Start) Allocator.Error!void {
         var tokens: Tokens = .init(text, b.term_buffer);
-        var count: u32 = 0;
+        const start = at.*;
         while (tokens.next()) |t| {
-            count += 1;
-            const token: ?positions.Token = if (!schema.positions) null else if (schema.offsets) .{ .position = t.position, .start = t.start, .end = t.end } else .{ .position = t.position };
+            at.count += 1;
+            at.position = start.position + t.position + 1;
+            const token: Occurrence = if (!schema.positions) .counted else if (schema.offsets)
+                .{ .at = .{ .position = start.position + t.position, .start = start.byte + t.start, .end = start.byte + t.end } }
+            else
+                .{ .at = .{ .position = start.position + t.position } };
             try b.note(field, t.term, doc, token);
         }
-        return count;
+        at.position += text_gap;
+        at.byte += @intCast(text.len + 1);
     }
+
+    /// One occurrence of a term: counted once a document however often it
+    /// comes, counted each time, or counted with where it is.
+    const Occurrence = union(enum) { once, counted, at: positions.Token };
 
     /// Counts one occurrence of `term` in `doc`. A posting's tokens are as
     /// many as it counts, even after a failure.
-    fn note(b: *Builder, field: *Field, term: []const u8, doc: u32, token: ?positions.Token) Allocator.Error!void {
+    fn note(b: *Builder, field: *Field, term: []const u8, doc: u32, occurrence: Occurrence) Allocator.Error!void {
         const slot = try field.places.getOrPut(b.gpa, term);
         if (!slot.found_existing) {
             errdefer _ = field.places.remove(term);
@@ -397,11 +542,13 @@ pub const Builder = struct {
             try field.terms.append(b.gpa, .{});
         }
         const t = &field.terms.items[slot.value_ptr.*];
-        if (token != null) try t.tokens.ensureUnusedCapacity(b.gpa, 1);
+        if (occurrence == .at) try t.tokens.ensureUnusedCapacity(b.gpa, 1);
         const items = t.postings.items;
-        if (items.len == 0 or items[items.len - 1].doc != doc) try t.postings.append(b.gpa, .{ .doc = doc, .freq = 0 });
+        if (items.len == 0 or items[items.len - 1].doc != doc) {
+            try t.postings.append(b.gpa, .{ .doc = doc, .freq = 0 });
+        } else if (occurrence == .once) return;
         t.postings.items[t.postings.items.len - 1].freq += 1;
-        if (token) |tk| t.tokens.appendAssumeCapacity(tk);
+        if (occurrence == .at) t.tokens.appendAssumeCapacity(occurrence.at);
     }
 
     /// The segment's file, as segment `segment`: its bytes, the caller's.
@@ -447,19 +594,19 @@ pub const Builder = struct {
         defer gpa.free(lengths);
         const totals = try gpa.alloc(u64, b.schema.len);
         defer gpa.free(totals);
-        const cols = try gpa.alloc([]const u64, b.schema.len);
+        const cols = try gpa.alloc(Gathered, b.schema.len);
         defer gpa.free(cols);
         for (b.fields, lengths, totals, cols) |f, *l, *t, *c| {
             l.* = f.lengths.items;
             t.* = f.total;
-            c.* = f.column.items;
+            c.* = f.column;
         }
         entry.clearRetainingCapacity();
         try appendLengths(gpa, &entry, b.schema, lengths, totals);
         try stream.write(entry.items);
         stream.end(.lengths);
         entry.clearRetainingCapacity();
-        try appendColumns(gpa, &entry, b.schema, cols);
+        try appendColumns(gpa, &entry, b.schema, cols, b.docs);
         try stream.write(entry.items);
         stream.end(.columns);
         entry.clearRetainingCapacity();
@@ -550,22 +697,36 @@ pub fn appendLengths(gpa: Allocator, out: *std.ArrayList(u8), schema: []const Sc
     }
 }
 
-/// Appends the columns section: per numeric field of `schema`, its
-/// column of `values`, by place.
-pub fn appendColumns(gpa: Allocator, out: *std.ArrayList(u8), schema: []const Schema.Field, values: []const []const u64) Allocator.Error!void {
+/// Appends the columns section of `docs` documents: per field of `schema`
+/// with a column, what `gathered` holds of it, by place, then per field
+/// that keeps it, which documents have a value.
+pub fn appendColumns(gpa: Allocator, out: *std.ArrayList(u8), schema: []const Schema.Field, gathered: []const Gathered, docs: u32) Allocator.Error!void {
     var column: std.ArrayList(u8) = .empty;
     defer column.deinit(gpa);
     var numeric: u32 = 0;
-    for (schema) |s| numeric += @intFromBool(s.kind == .numeric);
+    for (schema) |s| numeric += @intFromBool(s.hasColumn());
     try varint.append(gpa, out, numeric);
-    for (schema, values, 0..) |s, each, place| {
-        if (s.kind != .numeric) continue;
-        column.clearRetainingCapacity();
-        try columns.write(gpa, &column, each);
+    for (schema, gathered, 0..) |s, g, place| {
+        if (!s.hasColumn()) continue;
         try varint.append(gpa, out, place);
-        try varint.append(gpa, out, column.items.len);
-        try out.appendSlice(gpa, column.items);
+        // With no document, nothing was started: the last ends at 0.
+        if (s.arity == .many) try appendColumn(gpa, out, &column, if (g.starts.items.len == 0) &.{0} else g.starts.items);
+        try appendColumn(gpa, out, &column, g.values.items);
     }
+    for (schema, gathered) |s, g| {
+        if (!s.keepsPresence()) continue;
+        const set: bitmap.Bitmap = .{ .docs = docs, .words = g.present.items };
+        set.write(try out.addManyAsSlice(gpa, bitmap.bytesFor(docs)));
+    }
+}
+
+/// Appends the length of the column of `values` and the column, built in
+/// `scratch`.
+fn appendColumn(gpa: Allocator, out: *std.ArrayList(u8), scratch: *std.ArrayList(u8), values: []const u64) Allocator.Error!void {
+    scratch.clearRetainingCapacity();
+    try columns.write(gpa, scratch, values);
+    try varint.append(gpa, out, scratch.items.len);
+    try out.appendSlice(gpa, scratch.items);
 }
 
 /// Appends the ids section of the documents whose ids are `ids`.

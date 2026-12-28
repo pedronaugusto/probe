@@ -54,6 +54,7 @@ fn equal(a: *const Node, b: *const Node) bool {
             if (!std.mem.eql(u8, x, y)) break false;
         } else true,
         .range => |r| std.meta.eql(r, b.range),
+        .has => |place| place == b.has,
         .all, .none => true,
         .@"and", .@"or" => |children| {
             const other = if (a.* == .@"and") b.@"and" else b.@"or";
@@ -109,6 +110,9 @@ test "each form of the language reads as its tree" {
     try expectReads("n:[10 TO *]", .{ .range = .{ .field = n_field, .min = 10, .max = std.math.maxInt(u64) } });
     try expectReads("n:7", .{ .range = .{ .field = n_field, .min = 7, .max = 7 } });
     try expectReads("at:[-5 TO 5]", .{ .range = .{ .field = at_field, .min = Schema.columnValue(@as(i64, -5)), .max = Schema.columnValue(@as(i64, 5)) } });
+    for ([_]u32{ body, level, n_field }, [_][]const u8{ "body:*", "level:*", "n:(*)" }) |place, text| try expectReads(text, .{ .has = place });
+    try expectReads("level:*^2", .{ .boost = .{ .node = &.{ .has = level }, .by = 2 } });
+    try expectReads("level:\\*", term(level, "*"));
     try expectReads("*", .all);
     try expectReads("*:*", .all);
     try expectReads("level:a\\:b\\*", term(level, "a:b*"));
@@ -147,10 +151,10 @@ test "a float field takes decimals, and a boolean one true or false" {
 }
 
 test "a field that is only stored takes no clause" {
-    for ([_][]const u8{ "url:a", "url:a*", "url:\"a\"", "url:/a/", "url:[1 TO 2]" }) |text| try expectFails(text, error.Invalid, 4, .wrong_kind);
+    for ([_][]const u8{ "url:a", "url:a*", "url:\"a\"", "url:/a/", "url:[1 TO 2]", "url:*" }) |text| try expectFails(text, error.Invalid, 4, .wrong_kind);
     try expect.failure(error.Invalid, read("a", .{ .fields = &.{"url"} }));
     const limits: Limits = .{};
-    for ([_]Node{ term(8, "a"), .{ .prefix = .{ .field = 8, .bytes = "a" } }, range(8, .{ .min = 0, .max = 1 }) }) |node| {
+    for ([_]Node{ term(8, "a"), .{ .prefix = .{ .field = 8, .bytes = "a" } }, range(8, .{ .min = 0, .max = 1 }), .{ .has = 8 } }) |node| {
         try expect.failure(error.Invalid, Tree.check(&node, &schema, limits));
     }
 }
@@ -224,7 +228,7 @@ const vocabulary = [_][]const u8{ "alpha", "beta", "gamma", "x" };
 /// A tree the language prints: terms, phrases, prefixes and ranges in
 /// their fields, joined by `and`, `or`, `not` and boosts, no join of one.
 fn treeOf(arena: std.mem.Allocator, s: *shakedown.Source, depth: u8) !Node {
-    if (depth == 0 or gen.intRange(s, u8, 0, 2) == 0) return switch (gen.intRange(s, u8, 0, 5)) {
+    if (depth == 0 or gen.intRange(s, u8, 0, 2) == 0) return switch (gen.intRange(s, u8, 0, 6)) {
         0 => term(([_]u32{ body, title })[gen.intRange(s, usize, 0, 1)], vocabulary[gen.intRange(s, usize, 0, vocabulary.len - 1)]),
         1 => term(level, ([_][]const u8{ "ERR", "a:b", "x y", "q*" })[gen.intRange(s, usize, 0, 3)]),
         2 => p: {
@@ -239,6 +243,7 @@ fn treeOf(arena: std.mem.Allocator, s: *shakedown.Source, depth: u8) !Node {
         },
         3 => .{ .prefix = .{ .field = ([_]u32{ body, level })[gen.intRange(s, usize, 0, 1)], .bytes = vocabulary[gen.intRange(s, usize, 0, vocabulary.len - 1)] } },
         4 => .{ .range = .{ .field = n_field, .min = gen.intRange(s, u64, 0, 9), .max = gen.intRange(s, u64, 10, 99) } },
+        5 => .{ .has = ([_]u32{ body, level, n_field })[gen.intRange(s, usize, 0, 2)] },
         else => .all,
     };
     return switch (gen.intRange(s, u8, 0, 3)) {
@@ -285,6 +290,7 @@ fn print(out: *std.Io.Writer, node: *const Node) !void {
             try out.print("\"~{d}", .{p.slop});
         },
         .range => |r| try out.print("n:[{d} TO {d}]", .{ r.min, r.max }),
+        .has => |place| try out.print("{s}:*", .{schema[place].name}),
         .all => try out.writeAll("*"),
         .none => unreachable,
         .@"and", .@"or" => |children| {

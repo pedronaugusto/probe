@@ -1,6 +1,8 @@
 //! A numeric field's column in a segment: every document's value, as its
-//! column's `u64` (`Schema.columnValue`), in blocks of 128 documents, each
-//! with its least and greatest value so a range can pass a block whole.
+//! column's `u64` (`Schema.columnValue`), in blocks of 128, each with its
+//! least and greatest value so a range can pass a block whole. A field of
+//! several values has two (`Values`): where each document's values start,
+//! and the values end to end.
 //!
 //! The bytes of one column:
 //!
@@ -28,8 +30,8 @@ pub const Error = error{Corrupt};
 const header_bytes = 24;
 const raw_bits = 64;
 
-fn blocksOf(docs: u32) usize {
-    return (@as(usize, docs) + block_len - 1) / block_len;
+fn blocksOf(values: usize) usize {
+    return values / block_len + @intFromBool(values % block_len != 0);
 }
 
 /// A block's least and greatest value.
@@ -38,9 +40,8 @@ pub const Bounds = struct {
     max: u64,
 };
 
-/// Appends the column of `values`, one per document, to `out`.
+/// Appends the column of `values` to `out`.
 pub fn write(gpa: Allocator, out: *std.ArrayList(u8), values: []const u64) Allocator.Error!void {
-    aegis.assert.invariant(values.len <= std.math.maxInt(u32), "a segment holds fewer than 2^32 documents");
     var data: std.ArrayList(u8) = .empty;
     defer data.deinit(gpa);
     var at: usize = 0;
@@ -75,82 +76,148 @@ pub fn write(gpa: Allocator, out: *std.ArrayList(u8), values: []const u64) Alloc
 
 /// A column read back, borrowing its bytes.
 pub const Column = struct {
-    docs: u32,
+    /// Its values.
+    len: usize,
     headers: []const u8,
     data: []const u8,
 
-    /// The column of `docs` documents that `bytes` hold, exactly.
-    pub fn parse(bytes: []const u8, docs: u32) Error!Column {
-        const header_len = blocksOf(docs) * header_bytes;
-        if (header_len > bytes.len) return error.Corrupt;
-        const c: Column = .{ .docs = docs, .headers = bytes[0..header_len], .data = bytes[header_len..] };
+    /// The column of `len` values that `bytes` hold, exactly.
+    pub fn parse(bytes: []const u8, len: u64) Error!Column {
+        // A block takes a header at least, so a length no bytes could hold
+        // is refused before it is multiplied.
+        const most = (bytes.len / header_bytes) * @as(u64, block_len);
+        if (len > most) return error.Corrupt;
+        const count: usize = @intCast(len);
+        const header_len = blocksOf(count) * header_bytes;
+        const c: Column = .{ .len = count, .headers = bytes[0..header_len], .data = bytes[header_len..] };
         // Each block's data starts where the one before ends.
         var expected: u64 = 0;
-        for (0..blocksOf(docs)) |b| {
+        for (0..blocksOf(count)) |b| {
             const h = c.headers[b * header_bytes ..][0..header_bytes];
             if (std.mem.readInt(u64, h[0..8], .little) > std.mem.readInt(u64, h[8..16], .little)) return error.Corrupt;
             if (std.mem.readInt(u64, h[16..24], .little) != expected) return error.Corrupt;
             if (expected >= c.data.len) return error.Corrupt;
             const bits = c.data[@intCast(expected)];
-            const len: usize = if (bits == raw_bits) block_len * 8 else if (bits <= bitpack.max_bits) bitpack.packedBytes(@intCast(bits)) else return error.Corrupt;
-            expected += 1 + len;
+            const packed_len: usize = if (bits == raw_bits) block_len * 8 else if (bits <= bitpack.max_bits) bitpack.packedBytes(@intCast(bits)) else return error.Corrupt;
+            expected += 1 + packed_len;
             if (expected > c.data.len) return error.Corrupt;
         }
         if (expected != c.data.len) return error.Corrupt;
         return c;
     }
 
-    /// The bounds of block `block`: of documents `block * 128` on.
-    pub fn bounds(c: Column, block: u32) Bounds {
-        const h = c.headers[@as(usize, block) * header_bytes ..][0..header_bytes];
+    /// The bounds of block `block`: of values `block * 128` on.
+    pub fn bounds(c: Column, block: usize) Bounds {
+        const h = c.headers[block * header_bytes ..][0..header_bytes];
         return .{ .min = std.mem.readInt(u64, h[0..8], .little), .max = std.mem.readInt(u64, h[8..16], .little) };
     }
 
     /// The column's blocks.
-    pub fn blocks(c: Column) u32 {
-        return @intCast(blocksOf(c.docs));
+    pub fn blocks(c: Column) usize {
+        return blocksOf(c.len);
     }
 };
 
 /// A column's values read a block at a time.
 pub const Cursor = struct {
     column: Column,
-    block: ?u32 = null,
+    block: ?usize = null,
     values: [block_len]u64 = undefined,
 
     pub fn init(column: Column) Cursor {
         return .{ .column = column };
     }
 
-    /// `doc`'s value; `doc` is below the column's documents.
-    pub fn get(c: *Cursor, doc: u32) Error!u64 {
-        aegis.assert.invariant(doc < c.column.docs, "a doc id is below the segment's documents");
-        const block = doc / block_len;
+    /// Value `i`, a document's in a column of one each; `i` is below the
+    /// column's values.
+    pub fn get(c: *Cursor, i: usize) Error!u64 {
+        aegis.assert.invariant(i < c.column.len, "a value is one of its column's");
+        const block = i / block_len;
         if (c.block != block) try c.load(block);
-        return c.values[doc % block_len];
+        return c.values[i % block_len];
     }
 
-    fn load(c: *Cursor, block: u32) Error!void {
+    fn load(c: *Cursor, block: usize) Error!void {
         c.block = null;
         const b = c.column.bounds(block);
-        const h = c.column.headers[@as(usize, block) * header_bytes ..][0..header_bytes];
+        const h = c.column.headers[block * header_bytes ..][0..header_bytes];
         const at: usize = @intCast(std.mem.readInt(u64, h[16..24], .little));
         const bits = c.column.data[at];
         if (bits == raw_bits) {
             for (&c.values, 0..) |*v, i| v.* = std.mem.readInt(u64, c.column.data[at + 1 + i * 8 ..][0..8], .little);
-            for (c.values[0..lenOf(c.column.docs, block)]) |v| if (v < b.min or v > b.max) return error.Corrupt;
+            for (c.values[0..lenOf(c.column.len, block)]) |v| if (v < b.min or v > b.max) return error.Corrupt;
         } else {
             var deltas: [block_len]u32 = undefined;
             bitpack.unpack(c.column.data[at + 1 ..][0..bitpack.packedBytes(@intCast(bits))], @intCast(bits), &deltas);
             for (&c.values, deltas) |*v, d| {
                 v.* = std.math.add(u64, b.min, d) catch return error.Corrupt;
             }
-            for (c.values[0..lenOf(c.column.docs, block)]) |v| if (v > b.max) return error.Corrupt;
+            for (c.values[0..lenOf(c.column.len, block)]) |v| if (v > b.max) return error.Corrupt;
         }
         c.block = block;
     }
 };
 
-fn lenOf(docs: u32, block: u32) usize {
-    return @min(block_len, @as(usize, docs) - @as(usize, block) * block_len);
+fn lenOf(values: usize, block: usize) usize {
+    return @min(block_len, values - block * block_len);
 }
+
+/// Where a document's values are in its field's column: from `from` to
+/// before `to`.
+pub const Span = struct { from: usize, to: usize };
+
+/// A field's values by document, read back.
+pub const Values = struct {
+    column: Column,
+    /// Of a field of several values: where each document's start in
+    /// `column`, and after them where the last's end.
+    starts: ?Column = null,
+
+    /// The values of `docs` documents of a field of several, whose starts
+    /// `starts` holds and values `values`: the starts rise from 0, checked
+    /// here, so every span lies in the column.
+    pub fn parse(starts: []const u8, values: []const u8, docs: u32) Error!Values {
+        const s: Column = try .parse(starts, @as(u64, docs) + 1);
+        var cursor: Cursor = .init(s);
+        var before = try cursor.get(0);
+        if (before != 0) return error.Corrupt;
+        for (1..s.len) |i| {
+            const start = try cursor.get(i);
+            if (start < before) return error.Corrupt;
+            before = start;
+        }
+        return .{ .column = try .parse(values, before), .starts = s };
+    }
+};
+
+/// A field's values read a document at a time.
+pub const ValuesCursor = struct {
+    column: Cursor,
+    starts: ?Cursor,
+
+    pub fn init(values: Values) ValuesCursor {
+        return .{ .column = .init(values.column), .starts = if (values.starts) |s| .init(s) else null };
+    }
+
+    /// Where `doc`'s values are; `doc` is below the segment's documents. A
+    /// field that may lack a value has one here that stands for none.
+    pub fn span(c: *ValuesCursor, doc: u32) Error!Span {
+        const i: usize = doc;
+        const s = if (c.starts) |*s| s else return .{ .from = i, .to = i + 1 };
+        // The starts were checked whole when the segment was opened.
+        const from: usize = @intCast(try s.get(i));
+        return .{ .from = from, .to = @intCast(try s.get(i + 1)) };
+    }
+
+    /// `doc`'s least value, or its greatest; null when it has none.
+    pub fn extreme(c: *ValuesCursor, doc: u32, which: enum { least, greatest }) Error!?u64 {
+        const at = try c.span(doc);
+        if (at.from == at.to) return null;
+        var out = try c.column.get(at.from);
+        for (at.from + 1..at.to) |i| {
+            const v = try c.column.get(i);
+            out = if (which == .least) @min(out, v) else @max(out, v);
+        }
+        return out;
+    }
+};

@@ -120,12 +120,13 @@ fn breaks(_: void, case: *shakedown.Case) anyerror!void {
             if (m.fields.len == 0) return;
             @memcpy(other_fields[0..m.fields.len], m.fields);
             const f = &other_fields[gen.intRange(s, usize, 0, m.fields.len - 1)];
-            switch (gen.intRange(s, u8, 0, 5)) {
+            switch (gen.intRange(s, u8, 0, 6)) {
                 0 => f.name = "renamed",
                 1 => f.kind = if (f.kind == .text) .keyword else .text,
                 2 => f.stored = !f.stored,
                 3 => f.positions = !f.positions,
-                4 => f.value = if (f.value == .signed) .float else .signed,
+                4 => f.arity = if (f.arity == .many) .one else .many,
+                5 => f.value = if (f.value == .signed) .float else .signed,
                 else => f.analysis = if (f.analysis == .words) .words_and_identifiers else .words,
             }
             m.fields = other_fields[0..m.fields.len];
@@ -246,7 +247,8 @@ test "a manifest is written to be read by a person" {
         \\      "offsets": false,
         \\      "analysis": "words",
         \\      "stored": true,
-        \\      "value": "bytes"
+        \\      "value": "bytes",
+        \\      "arity": "one"
         \\    }
         \\  ],
         \\  "segments": [

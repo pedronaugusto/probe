@@ -28,6 +28,11 @@ const schema = [_]Schema.Field{
     .{ .name = "tag", .kind = .keyword, .stored = true },
     .{ .name = "n", .kind = .numeric, .value = .unsigned, .stored = true },
     .{ .name = "when", .kind = .numeric, .value = .unsigned },
+    .{ .name = "notes", .kind = .text, .positions = true, .offsets = true, .arity = .many, .stored = true },
+    .{ .name = "labels", .kind = .keyword, .arity = .many },
+    .{ .name = "marks", .kind = .numeric, .value = .unsigned, .arity = .many, .stored = true },
+    .{ .name = "grade", .kind = .numeric, .value = .unsigned, .arity = .optional },
+    .{ .name = "url", .kind = .stored, .arity = .optional, .stored = true },
 };
 
 const words = [_][]const u8{ "alpha", "beta", "gamma", "parseSpan", "x", "HTTPServer", "delta", "e2e" };
@@ -43,9 +48,25 @@ const Doc = struct {
     tag: [1]u8,
     n: u64,
     when: u64,
+    /// How many of the values below it has.
+    several: usize = 0,
+    notes: [3]write.Value = @splat(.{ .text = "gamma delta" }),
+    labels: [3]write.Value = .{ .{ .keyword = "x" }, .{ .keyword = "y" }, .{ .keyword = "x" } },
+    marks: [3]write.Value = @splat(.{ .numeric = 7 }),
 
     fn values(d: *const Doc) [schema.len]write.Value {
-        return .{ .{ .text = d.body[0..d.body_len] }, .{ .text = d.title }, .{ .keyword = &d.tag }, .{ .numeric = d.n }, .{ .numeric = d.when } };
+        return .{
+            .{ .text = d.body[0..d.body_len] },
+            .{ .text = d.title },
+            .{ .keyword = &d.tag },
+            .{ .numeric = d.n },
+            .{ .numeric = d.when },
+            .{ .many = d.notes[0..d.several] },
+            .{ .many = d.labels[0..d.several] },
+            .{ .many = d.marks[0..d.several] },
+            if (d.several > 1) .{ .numeric = d.when } else .none,
+            if (d.several == 1) .{ .stored = .{ .bytes = d.title } } else .none,
+        };
     }
 };
 
@@ -60,6 +81,8 @@ fn docOf(s: *shakedown.Source) Doc {
         d.body[d.body_len + w.len] = ' ';
         d.body_len += w.len + 1;
     }
+    // Of a number drawn already, so a case kept from before draws the same.
+    d.several = @intCast(d.n % 4);
     return d;
 }
 

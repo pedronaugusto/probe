@@ -10,7 +10,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A numeric field may be of `f64` or `bool`. A range takes `-0.0` and `0.0` for the same number, and no range holds a NaN; sorted, a NaN is past the infinity of its sign. The language reads `price:[-1.5 TO 2e3]` and `open:true`.
 - A field may be stored and nothing else: `.url = .{ .stored = .{} }`, of `[]const u8`, any numeric type or `bool`. It comes back in `Stored`, costs no term and no column, and a clause on it does not compile, or is `QueryProblem.wrong_kind` in a query's text.
+- A field may be a `?T`, whose document may have no value there, or a `[]const T` of several: `labels: []const []const u8`, `grade: ?f64`. A word or a range matches a document any of whose values it does, a phrase never runs from one text into the next, a sort takes the least value going up and the greatest going down, and a stored field comes back as its type. Each value of a field of several counts 10 bytes in what `Limits.document_bytes` bounds.
+- `labels:*` in a query, and `Index(Doc).Query.Builder.has`, are the documents that have a value in the field.
+- `Index(Doc).ValueOf(field)`, the type of one value of a field, and `Schema.Arity`, `Schema.ElementOf`, `Schema.Field.hasColumn` and `Schema.Field.keepsPresence`.
 - `Schema.ValueKind`, `Schema.Bounds`, `Schema.fromColumn` and `Schema.Field.hasTerms`.
+
+### Changed
+
+- `field:*` on a text field was a prefix of nothing, and matched nothing; on a numeric field it was `QueryProblem.wrong_kind`. On a keyword field it expanded every term, and was `error.TooManyTerms` past `Limits.expansions`.
 
 ### Breaking
 
