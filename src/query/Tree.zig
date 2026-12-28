@@ -34,6 +34,9 @@
 //! - `not` anywhere else: `all` less what its child matches, scored as
 //!   `all`.
 //! - `boost`: its child's documents, scored by its child's times `by`.
+//! - `adjust`: its child's documents, scored by its child's times 1 and
+//!   `weight` times the gain of a numeric field's value (`adjust.zig`), of
+//!   several the greatest gain; by its child's alone where there is none.
 //!
 //! Sums are taken in the children's order, so a score's bits depend only
 //! on the query and the snapshot.
@@ -42,6 +45,7 @@
 const std = @import("std");
 const Schema = @import("../Schema.zig");
 const Limits = @import("../Limits.zig");
+const Curve = @import("adjust.zig").Curve;
 
 const Tree = @This();
 
@@ -60,6 +64,7 @@ pub const Node = union(enum) {
     @"or": []const Node,
     not: *const Node,
     boost: Boost,
+    adjust: Adjust,
 };
 
 /// Bytes in a text or keyword field.
@@ -110,6 +115,15 @@ pub const Boost = struct {
     by: f32,
 };
 
+pub const Adjust = struct {
+    node: *const Node,
+    /// A numeric field.
+    field: u32,
+    curve: Curve,
+    /// Finite and not below 0.
+    weight: f32,
+};
+
 /// A tree its nodes are allocated in.
 arena: std.heap.ArenaAllocator,
 root: Node,
@@ -123,7 +137,8 @@ pub const CheckError = error{ Invalid, TooManyClauses, TooManyPatterns, TooDeep 
 
 /// Whether `node` is a query of `schema` within `limits`: each node of a
 /// field of its kind (a phrase's field keeping positions), a phrase's
-/// positions rising, a boost finite and not below 0, its clauses (every
+/// positions rising, a boost finite and not below 0, an adjustment a curve
+/// of a numeric field, its clauses (every
 /// node, a phrase as many as its terms) at most `limits.clauses`, its
 /// patterns' bytes together at most `limits.pattern_bytes` and its depth at
 /// most `limits.depth`.
@@ -176,6 +191,12 @@ fn checkAt(node: *const Node, schema: []const Schema.Field, limits: Limits, held
         .boost => |b| {
             if (!std.math.isFinite(b.by) or b.by < 0) return error.Invalid;
             try checkAt(b.node, schema, limits, held, depth + 1);
+        },
+        .adjust => |a| {
+            const f = try fieldOf(schema, a.field);
+            if (f.kind != .numeric or !a.curve.valid(f.value)) return error.Invalid;
+            if (!std.math.isFinite(a.weight) or a.weight < 0) return error.Invalid;
+            try checkAt(a.node, schema, limits, held, depth + 1);
         },
     }
 }

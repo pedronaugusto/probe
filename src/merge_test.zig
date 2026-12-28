@@ -29,10 +29,12 @@ const schema = [_]Schema.Field{
     .{ .name = "n", .kind = .numeric, .value = .unsigned, .stored = true },
     .{ .name = "when", .kind = .numeric, .value = .unsigned },
     .{ .name = "notes", .kind = .text, .positions = true, .offsets = true, .arity = .many, .stored = true },
-    .{ .name = "labels", .kind = .keyword, .arity = .many },
+    .{ .name = "labels", .kind = .keyword, .arity = .many, .column = true },
     .{ .name = "marks", .kind = .numeric, .value = .unsigned, .arity = .many, .stored = true },
     .{ .name = "grade", .kind = .numeric, .value = .unsigned, .arity = .optional },
     .{ .name = "url", .kind = .stored, .arity = .optional, .stored = true },
+    .{ .name = "host", .kind = .keyword, .column = true },
+    .{ .name = "author", .kind = .keyword, .arity = .optional, .column = true },
 };
 
 const words = [_][]const u8{ "alpha", "beta", "gamma", "parseSpan", "x", "HTTPServer", "delta", "e2e" };
@@ -66,6 +68,8 @@ const Doc = struct {
             .{ .many = d.marks[0..d.several] },
             if (d.several > 1) .{ .numeric = d.when } else .none,
             if (d.several == 1) .{ .stored = .{ .bytes = d.title } } else .none,
+            .{ .keyword = d.title },
+            if (d.several > 1) .{ .keyword = d.title } else .none,
         };
     }
 };

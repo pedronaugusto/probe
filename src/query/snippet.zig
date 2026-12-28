@@ -185,6 +185,7 @@ const Search = struct {
             },
             .@"and", .@"or" => |children| for (children) |*c| try s.gatherLeaves(c),
             .boost => |b| try s.gatherLeaves(b.node),
+            .adjust => |x| try s.gatherLeaves(x.node),
             .range, .has, .all, .none, .not => {},
         }
     }

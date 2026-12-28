@@ -153,15 +153,16 @@ positions; prefixes expand through each segment's FST up to `Limits.expansions` 
 Deleted documents are dropped as hits are collected.
 
 **A phrase whose last word is a prefix** expands that word like a prefix, then checks it only in the
-documents that hold the words before it, its terms' positions merged. It scores by the words given whole. Every term it expands to keeps a place in its
-postings while the query runs, so the phrases of a query share one `Limits.expansions`.
+documents that hold the words before it, its terms' positions merged. It scores by the words given whole.
+Every term it expands to keeps a place in its postings while the query runs, so the phrases of a query share
+one `Limits.expansions`.
 
-**Fuzzy terms.** A fuzzy term matches the terms within 1 or 2 edits of it, an edit being a code point
-added, dropped, changed or swapped with the next. The walk of the dictionary keeps a row of the edit table
-for each byte of its path, five cells wide at most, and leaves a branch once its row has no cell within the
-edits. The rows a search works out, over all its segments, are counted against `Limits.fuzzy_steps` and a
-segment's terms against `Limits.expansions`; past either the search is `TooManyTerms`. A term scores `1 / (1 + edits)`: how rare a
-misspelling is says nothing about how good a match it is.
+**Fuzzy terms.** A fuzzy term matches the terms within 1 or 2 edits of it, an edit being a code point added,
+dropped, changed or swapped with the next. The walk of the dictionary keeps a row of the edit table for each
+byte of its path, five cells wide at most, and leaves a branch once its row has no cell within the edits. The
+rows a search works out, over all its segments, are counted against `Limits.fuzzy_steps` and a segment's
+terms against `Limits.expansions`; past either the search is `TooManyTerms`. A term scores `1 / (1 + edits)`:
+how rare a misspelling is says nothing about how good a match it is.
 
 **Documents that have a value** in a field are its bitmap, or all of them where a field has one always.
 
@@ -178,15 +179,15 @@ twice. The bound of either is the bound a disjunction has.
 
 **Regex terms.** A `/pattern/` walks each segment's FST with spectra's stepping automaton: a branch whose
 state is dead is passed over, and a term is taken where the state at its end is a match, up to
-`Limits.expansions` terms like a prefix. Where a pattern has no such automaton (a Unicode word boundary),
-or once its store gives up, the walk prunes nothing and takes each term by a whole-term search, so the
-terms are always those the pattern matches whole. On a text field the pattern's literals are folded as the field folds its terms (NFKC_Casefold,
-which spectra's case-insensitive mode alone does not give: `ß` and `ss`, ligatures, fullwidth forms) and
-it matches case-insensitive; on a keyword field it reads bytes as they are. A pattern is compiled once
-per search. Its syntax is Rust regex's, which has no lookaround. A query keeps each pattern's source and
-the memory a search of it takes, measured by compiling it once as the query is read or built; together
-they are held to `Limits.pattern_bytes` (`TooManyPatterns` past it), so a short query of large patterns is
-refused before any search.
+`Limits.expansions` terms like a prefix. Where a pattern has no such automaton (a Unicode word boundary), or
+once its store gives up, the walk prunes nothing and takes each term by a whole-term search, so the terms are
+always those the pattern matches whole. On a text field the pattern's literals are folded as the field folds
+its terms (NFKC_Casefold, which spectra's case-insensitive mode alone does not give: `ß` and `ss`, ligatures,
+fullwidth forms) and it matches case-insensitive; on a keyword field it reads bytes as they are. A pattern is
+compiled once per search. Its syntax is Rust regex's, which has no lookaround. A query keeps each pattern's
+source and the memory a search of it takes, measured by compiling it once as the query is read or built;
+together they are held to `Limits.pattern_bytes` (`TooManyPatterns` past it), so a short query of large
+patterns is refused before any search.
 
 **Scoring** is Lucene's. A term scores BM25 with `idf = ln(1 + (N - df + 0.5) / (df + 0.5))` and
 `idf * f / (f + k1 * (1 - b + b * length / average))` (1.2 and 0.75 by default). A phrase matches its
@@ -205,10 +206,11 @@ summed bounds do not beat the worst hit held.
 
 **Adjusted by a field.** `adjust` multiplies a clause's score by `1 + weight * f(value)`, `f` one of three
 curves from 0 to 1: `value / (value + pivot)` for a number that is better when larger, `scale / (scale +
-|value - origin|)` for one that is better near a point, a date near today, and the value itself held to 0
-to 1. A document without the value keeps its score. Because `f` ends at 1, `1 + weight` times the clause's
-bound is a bound, and blocks are still passed over. The curves are IEEE basic operations, so the bits are
-the same on every target; an exponential would not be.
+|value - origin|)` for one that is better near a point, a date near today, and the value itself held to 0 to
+1. A document without the value keeps its score, and of several values the one that adds most counts. Because
+`f` ends at 1, `1 + weight` times the clause's bound is a bound, so a clause adjusted inside a disjunction is
+still passed over by its blocks; a query adjusted as a whole scores all it matches. The curves are IEEE basic
+operations, so the bits are the same on every target; an exponential would not be.
 
 **Scores and ties.** A score is an `f32` computed in a fixed order, so a query on a snapshot gives the
 same bits on every target. The logarithm is probe's own, made of IEEE basic operations, since a C
@@ -265,13 +267,13 @@ whole segment.
 ## Io, memory, cancellation
 
 Every call that reads or writes takes `io` and is canceled at its reads and writes; a search also checks for
-a cancel every 64 postings blocks, every 8192 documents it collects and every 4096 steps through a
-segment's terms, and a merge every MiB written. Files are read positionally, never memory-mapped, so
-every wait is cancelable. There is no shared block cache: each iterator holds its current block in a
-buffer of its own, so concurrent searches share nothing mutable and take no lock. The sections read whole at open (terms, lengths, ids, columns) have their
-CRC-32C checked then; postings, positions and stored blocks are read as needed, with structural checks on
-every read. One writer per directory; any number of readers, each a snapshot. Merging is never a thread of
-probe's.
+a cancel every 64 postings blocks, every 8192 documents it collects and every 4096 steps through a segment's
+terms, and a merge every MiB written. Files are read positionally, never memory-mapped, so every wait is
+cancelable. There is no shared block cache: each iterator holds its current block in a buffer of its own, so
+concurrent searches share nothing mutable and take no lock. The sections read whole at open (terms, lengths,
+ids, columns) have their CRC-32C checked then; postings, positions and stored blocks are read as needed, with
+structural checks on every read. One writer per directory; any number of readers, each a snapshot. Merging is
+never a thread of probe's.
 
 ## Safety
 

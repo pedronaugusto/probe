@@ -19,6 +19,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - An analysis of the caller's own for a text field, `.analysis = probe.analysis.Chain(.{ ... })`: a tokenizer and the stages after it, each a type. `probe.analysis` has the tokenizers `Words` and `Whitespace` and the stages `Casefold`, `Accents`, `Identifiers`, `Stop`, `Synonyms`, `Ngrams` and `EdgeNgrams`. The index records the parts' names, and opened with others it is `error.SchemaMismatch`, which tells both. A token that a caller's part gives out of order or out of the text is `error.BadToken`, and its document is not added.
 - Fuzzy terms: `word~1` and `word~2` find the terms within one and two edits of a word (a letter added, dropped, changed or swapped with the next), and `word~` as many as suit its length; in code, `Index(Doc).Query.Builder.fuzzy`. The nearest term scores a document `1 / (1 + edits)`. `Limits.fuzzy_steps` bounds a search's walks of the dictionaries for them, and `error.TooManyTerms` is past it or `Limits.expansions`.
 - `Index(Doc).Query.snippets` gives the pieces of a text that show why the query finds it, each a slice of the text with its matches told by position; nothing in it is escaped, and the program renders it. `Snippet`, `SnippetOptions` (how long, how many, how much of the text is read) and `SnippetError`.
+- A search sorts by several keys, each where those before it are equal, and by a keyword's text: `.sort = &.{ .score, .{ .field = .{ .by = .path } } }`, the field declared `.path = .{ .keyword = .{ .column = true } }`. Texts are ordered by their bytes; a document with no value is last either way. A keyword without `.column` costs nothing more than before.
+- `Index(Doc).Query.Builder.adjust` raises a clause's score by a numeric field's value, along one of three curves (`Builder.Curve`): the value itself, one that levels off as it grows, one that falls with the distance from a point, such as today.
+- `Schema.Field.column` and `Manifest.Field.column`.
 - `Schema.ValueKind`, `Schema.Bounds`, `Schema.fromColumn` and `Schema.Field.hasTerms`.
 
 ### Changed
@@ -33,6 +36,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Schema.Analysis` is a tagged union with a member `custom`, and was an enum: a `switch` over it takes one more prong.
 - `Manifest.Field.analysis`, reached through `OpenDiagnostics.mismatch`, is the analysis's name, a `[]const u8`.
 - `AddError` has `error.BadToken`, so `Index(Doc).Writer.add`, `Index(Doc).Writer.update` and `Index(Doc).Writer.delete` can return it, and `QueryProblem` has a member `bad_token`.
+- `Index(Doc).SearchOptions.sort` is a list, `[]const Index(Doc).Sort`: write `.sort = &.{.{ .field = .{ .by = .at } }}` for `.sort = .{ .field = .{ .by = .at } }`.
+- `Index(Doc).Cursor.last` has no `key` and no `absent`: a sort reads the values of the hit's document again. One that names a document its segment has not is `error.StaleHit`.
 - `Schema.Kind` has a member `stored`: a `switch` over it takes one more prong.
 - `Schema.Field.signed` is `Schema.Field.value`, a `Schema.ValueKind`: write `.value = .signed` for `.signed = true`, and `.value = .unsigned` for a numeric field without it.
 

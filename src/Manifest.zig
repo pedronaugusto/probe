@@ -66,11 +66,12 @@ pub const Field = struct {
     /// order, `chain(words, casefold)`.
     analysis: []const u8 = "words",
     stored: bool = false,
+    column: bool = false,
     value: Schema.ValueKind = .bytes,
     arity: Schema.Arity = .one,
 
     pub fn of(f: Schema.Field) Field {
-        return .{ .name = f.name, .kind = f.kind, .positions = f.positions, .offsets = f.offsets, .analysis = f.analysis.name(), .stored = f.stored, .value = f.value, .arity = f.arity };
+        return .{ .name = f.name, .kind = f.kind, .positions = f.positions, .offsets = f.offsets, .analysis = f.analysis.name(), .stored = f.stored, .column = f.column, .value = f.value, .arity = f.arity };
     }
 };
 
@@ -260,7 +261,7 @@ fn firstDifference(got: []const Field, want: []const Field) ?usize {
         const g = got[place];
         const w = want[place];
         if (!std.mem.eql(u8, g.name, w.name) or g.kind != w.kind or g.positions != w.positions or
-            g.offsets != w.offsets or !std.mem.eql(u8, g.analysis, w.analysis) or g.stored != w.stored or g.value != w.value or g.arity != w.arity) return place;
+            g.offsets != w.offsets or !std.mem.eql(u8, g.analysis, w.analysis) or g.stored != w.stored or g.column != w.column or g.value != w.value or g.arity != w.arity) return place;
     }
     return if (got.len == want.len) null else @min(got.len, want.len);
 }

@@ -19,7 +19,8 @@
 //! comes back with its document and is never searched:
 //! `.url = .{ .stored = .{} }`. A field of any of these may be a `?T`, whose
 //! document may have no value there, or a `[]const T`, of any number of
-//! them; of texts, `[]const []const u8`. A text field may set its BM25 parameters,
+//! them; of texts, `[]const []const u8`. A keyword that hits are sorted by
+//! says `.column = true`, and costs a column beside its terms. A text field may set its BM25 parameters,
 //! `.bm25 = .{ .k1 = 1.2, .b = 0.75 }` (those by default): they are read
 //! when a query is scored and never stored, so changing them changes
 //! scores and never makes an index `SchemaMismatch`. Its `.analysis` is one
@@ -105,6 +106,8 @@ pub const Field = struct {
     offsets: bool = false,
     analysis: Analysis = .words,
     stored: bool = false,
+    /// Of a keyword: whether it is kept as a column too, to sort by.
+    column: bool = false,
     /// `bytes` for a text and a keyword, a number (`columnValue`) for a
     /// numeric field, either for one that is only stored.
     value: ValueKind = .bytes,
@@ -123,9 +126,11 @@ pub const Field = struct {
         return f.kind == .text and f.analysis != .custom;
     }
 
-    /// Whether the field has a column.
+    /// Whether the field has a column: a numeric field's values, or the
+    /// places of a keyword's terms in its segment's dictionary. What has one
+    /// can be sorted by.
     pub fn hasColumn(f: Field) bool {
-        return f.kind == .numeric;
+        return f.kind == .numeric or f.column;
     }
 
     /// Whether a segment keeps which documents have a value in the field:
@@ -193,6 +198,9 @@ fn fieldOf(comptime Doc: type, comptime name: []const u8, comptime spec: anytype
             @compileError("probe: the field `" ++ name ++ "` is only stored, and has no option ." ++ option);
         } else if (comptime std.mem.eql(u8, option, "stored")) {
             field.stored = value;
+        } else if (comptime std.mem.eql(u8, option, "column")) {
+            if (kind != .keyword) @compileError("probe: .column is a keyword field's option, and `" ++ name ++ "` is " ++ @tagName(kind));
+            field.column = value;
         } else if (kind != .text) {
             @compileError("probe: ." ++ option ++ " is a text field's option, and `" ++ name ++ "` is " ++ @tagName(kind));
         } else if (comptime std.mem.eql(u8, option, "positions")) {

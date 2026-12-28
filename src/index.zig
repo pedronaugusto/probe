@@ -342,19 +342,28 @@ pub fn Index(comptime Doc: type) type {
             last: query.exec.Hit,
         };
 
+        /// What hits are ordered by.
         pub const Sort = union(enum) {
+            /// Highest first.
             score,
-            /// By a numeric field's value: a document with several by its
-            /// least when ascending and its greatest when descending, one
-            /// with none last either way.
+            /// By the value of a numeric field, or of a keyword field
+            /// declared with `.column`, whose texts are ordered by their
+            /// bytes, as far as `Limits.term_bytes`: a document with several
+            /// by its least when ascending and its greatest when descending,
+            /// one with none last either way.
             field: struct { by: Field, order: enum { ascending, descending } = .ascending },
         };
 
         pub const SearchOptions = struct {
             /// The most hits to give.
             top: aegis.int.Ranged(u32, 1, 10_000) = .literal(10),
-            sort: Sort = .score,
-            /// The page after this one's last hit.
+            /// The first key, then what orders the hits it leaves equal, and
+            /// so on; what they all leave equal is ordered by its place in
+            /// the snapshot. By anything but the score alone, every document
+            /// that matches is scored.
+            sort: []const Sort = &.{.score},
+            /// The page after this one's last hit, of the same query and
+            /// order.
             after: ?Cursor = null,
             /// Matches are counted exactly up to this many, and past it
             /// the total is at least this many (Lucene's total hits
@@ -400,16 +409,20 @@ pub fn Index(comptime Doc: type) type {
             /// The best hits of `q`, as `options.sort` orders them. They
             /// are the caller's, and outlive the reader.
             pub fn search(r: *const Reader, io: Io, q: *const Query, options: SearchOptions) SearchError!Hits {
-                const order: query.exec.Order = switch (options.sort) {
+                const order = try r.gpa.alloc(query.order.Key, options.sort.len);
+                defer r.gpa.free(order);
+                for (options.sort, order) |s, *o| o.* = switch (s) {
                     .score => .score,
-                    .field => |f| o: {
+                    .field => |f| key: {
                         const place = fieldPlace(f.by);
-                        aegis.assert.invariant(place != null and fields[place.?].kind == .numeric, "a search is sorted by a declared numeric field");
-                        break :o .{ .column = .{ .field = place.?, .descending = f.order == .descending } };
+                        aegis.assert.invariant(place != null and fields[place.?].hasColumn(), "a search is sorted by a declared numeric field, or a keyword's with a column");
+                        break :key .{ .column = .{ .field = place.?, .descending = f.order == .descending } };
                     },
                 };
                 const after: ?query.exec.Hit = if (options.after) |c| a: {
                     try r.check(c.segment);
+                    // A sort reads the hit's values again.
+                    if (c.last.segment != c.segment.index or c.last.doc >= r.inner.segments[c.segment.index].docs()) return error.StaleHit;
                     break :a c.last;
                 } else null;
                 var report: query.exec.Report = .{};
@@ -725,6 +738,45 @@ pub fn Index(comptime Doc: type) type {
                     const n = try b.arena.allocator().create(Node);
                     n.* = clause.node;
                     return .{ .node = .{ .boost = .{ .node = n, .by = by } } };
+                }
+
+                /// What a value of `field` adds to a score, from 0 to 1: of
+                /// several values, the one that adds most; without one,
+                /// nothing.
+                pub fn Curve(comptime field: Field) type {
+                    return union(enum) {
+                        /// The value itself, held to 0 to 1; a `bool`'s
+                        /// `true` is 1.
+                        value,
+                        /// `value / (value + pivot)`, for a number that is
+                        /// better when larger: nothing at 0 or below it, a
+                        /// half at the pivot. The pivot is above 0.
+                        saturation: f64,
+                        /// `scale / (scale + distance)`, for a number that is
+                        /// better near `origin`: 1 there, a half at `scale`
+                        /// away. The scale is above 0, in the field's unit.
+                        nearness: struct { origin: ValueOf(field), scale: f64 },
+                    };
+                }
+
+                /// `clause` scored `1 + weight * gain` times, the gain that of
+                /// the document's value in the numeric `field` by `curve`.
+                /// `weight` is finite and not below 0; `build` is
+                /// `error.Invalid` where it or the curve is not as it says.
+                pub fn adjust(b: *Builder, clause: Clause, comptime field: Field, curve: Curve(field), weight: f32) Allocator.Error!Clause {
+                    if (comptime fields[placeOf(field)].kind != .numeric) @compileError("probe: a score is adjusted by a numeric field, and `" ++ @tagName(field) ++ "` is not");
+                    const n = try b.arena.allocator().create(Node);
+                    n.* = clause.node;
+                    return .{ .node = .{ .adjust = .{
+                        .node = n,
+                        .field = placeOf(field),
+                        .weight = weight,
+                        .curve = switch (curve) {
+                            .value => .value,
+                            .saturation => |pivot| .{ .saturation = pivot },
+                            .nearness => |near| .{ .nearness = .{ .origin = Schema.columnValue(near.origin), .scale = near.scale } },
+                        },
+                    } } };
                 }
 
                 fn nodes(b: *Builder, clauses: []const Clause) Allocator.Error![]const Node {

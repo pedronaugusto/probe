@@ -15,6 +15,12 @@ pub const fuzzy = @import("query/fuzzy.zig");
 /// The pieces of a text that show why a query found it.
 pub const snippet = @import("query/snippet.zig");
 
+/// What a field's value adds to a score.
+pub const adjust = @import("query/adjust.zig");
+
+/// Hits in the order of several keys.
+pub const order = @import("query/order.zig");
+
 /// The query language for people, read into a tree.
 pub const parse = @import("query/parse.zig");
 

@@ -86,9 +86,14 @@ const Merge = struct {
     crcs: []u32,
     /// The merged lengths per text field, by place.
     lengths: [][]u32,
+    /// Per keyword field with a column, by place, and per input: the place
+    /// each of its terms takes in the merged dictionary, `unplaced` for one
+    /// of no live document. `mergeTerms` fills them.
+    placed: [][]const []u64,
     checked_at: u64 = 0,
 
     const gone = std.math.maxInt(u32);
+    const unplaced = std.math.maxInt(u64);
 
     fn refuse(m: *Merge, input: usize, section: files.Section) error{Corrupt} {
         if (m.diagnostic) |d| d.* = .{ .segment = m.inputs[input].number, .section = section };
@@ -122,7 +127,9 @@ pub fn merge(gpa: Allocator, io: Io, schema: []const Schema.Field, term_bytes: u
         .expected = try a.alloc(u64, inputs.len),
         .crcs = try a.alloc(u32, inputs.len),
         .lengths = try a.alloc([]u32, schema.len),
+        .placed = try a.alloc([]const []u64, schema.len),
     };
+    for (schema, m.placed, 0..) |f, *p, place| p.* = if (f.column) try placesOf(&m, a, @intCast(place)) else &.{};
     @memset(m.expected, 0);
     @memset(m.crcs, 0);
 
@@ -158,9 +165,6 @@ pub fn merge(gpa: Allocator, io: Io, schema: []const Schema.Field, term_bytes: u
             }
         }
     }
-    const cols = try a.alloc(write.Gathered, schema.len);
-    for (schema, cols, 0..) |f, *c, place| c.* = try mergeColumn(&m, a, f, @intCast(place), docs);
-
     // The postings, field by field, and the dictionary they lead to.
     var dictionary: std.ArrayList(u8) = .empty;
     defer dictionary.deinit(gpa);
@@ -171,6 +175,9 @@ pub fn merge(gpa: Allocator, io: Io, schema: []const Schema.Field, term_bytes: u
         if (m.expected[i] != e.len or m.crcs[i] != e.crc) return m.refuse(i, .postings);
     }
     stream.end(.postings);
+    // A keyword's column holds its terms' places, known now.
+    const cols = try a.alloc(write.Gathered, schema.len);
+    for (schema, cols, 0..) |f, *c, place| c.* = try mergeColumn(&m, a, f, @intCast(place), docs);
 
     try mergeStore(&m);
     stream.end(.store);
@@ -194,6 +201,20 @@ pub fn merge(gpa: Allocator, io: Io, schema: []const Schema.Field, term_bytes: u
     return docs;
 }
 
+/// Room for the place each term of each input takes, of the field at
+/// `place`, on `a`.
+fn placesOf(m: *Merge, a: Allocator, place: u32) Error![]const []u64 {
+    const out = try a.alloc([]u64, m.inputs.len);
+    for (m.inputs, out, 0..) |in, *o, i| {
+        const field = in.segment.dictionary.field(place) catch return m.refuse(i, .terms);
+        // A segment holds its terms' addresses, so they are no more than its
+        // bytes.
+        o.* = try a.alloc(u64, if (field) |f| @intCast(f.terms) else 0);
+        @memset(o.*, Merge.unplaced);
+    }
+    return out;
+}
+
 /// What the columns section holds of the field `f` at `place`, of the live
 /// documents, `docs` of them, on `a`.
 fn mergeColumn(m: *Merge, a: Allocator, f: Schema.Field, place: u32, docs: u32) Error!write.Gathered {
@@ -210,11 +231,21 @@ fn mergeColumn(m: *Merge, a: Allocator, f: Schema.Field, place: u32, docs: u32) 
             const c = if (cursor) |*c| c else continue;
             var span = c.span(doc) catch return m.refuse(i, .columns);
             if (!has) span.to = span.from;
-            for (span.from..span.to) |at| try out.values.append(a, c.column.get(at) catch return m.refuse(i, .columns));
+            for (span.from..span.to) |at| {
+                const v = c.column.get(at) catch return m.refuse(i, .columns);
+                try out.values.append(a, if (f.column) try placeOf(m, i, place, v) else v);
+            }
             try out.close(a, f, span.to - span.from);
         }
     }
     return out;
+}
+
+/// The merged place of the term at `v` in input `i`'s field at `place`.
+fn placeOf(m: *Merge, i: usize, place: u32, v: u64) error{Corrupt}!u64 {
+    const placed = m.placed[place][i];
+    if (v >= placed.len or placed[@intCast(v)] == Merge.unplaced) return m.refuse(i, .columns);
+    return placed[@intCast(v)];
 }
 
 /// `slices` as read-only, copied on `a`.
@@ -302,6 +333,7 @@ fn mergeTerms(m: *Merge, dictionary: *std.ArrayList(u8)) Error!void {
         defer writer.deinit();
         var key: std.ArrayList(u8) = .empty;
         defer key.deinit(gpa);
+        const placed = m.placed[place];
         while (true) {
             var least: ?[]const u8 = null;
             for (cursors.items) |c| if (c.current) |e| {
@@ -314,6 +346,8 @@ fn mergeTerms(m: *Merge, dictionary: *std.ArrayList(u8)) Error!void {
                 const e = c.current orelse continue;
                 if (!std.mem.eql(u8, e.key, key.items)) continue;
                 try readEntry(m, &t, c, place, e.value);
+                // Its place is the merged field's next, if it keeps one.
+                if (placed.len > 0 and t.list.items.len > 0) placed[c.input][@intCast(e.value)] = writer.terms;
                 try c.advance(m);
             }
             if (t.list.items.len == 0) continue;

@@ -264,8 +264,8 @@ const Term = struct {
     }
 };
 
-/// A field's terms, for a text field its lengths, and for a numeric field
-/// its column.
+/// A field's terms, for a text field its lengths, and for one with a column
+/// what goes into it: a keyword's terms by when they were met.
 const Field = struct {
     places: std.StringHashMapUnmanaged(u32) = .empty,
     terms: std.ArrayList(Term) = .empty,
@@ -434,7 +434,13 @@ pub const Builder = struct {
                 try field.lengths.append(b.gpa, at.count);
                 field.total += at.count;
             },
-            .keyword => for (values) |v| try b.note(field, v.keyword[0..@min(v.keyword.len, b.term_buffer.len)], doc, .once),
+            .keyword => {
+                for (values) |v| {
+                    const term = try b.note(field, v.keyword[0..@min(v.keyword.len, b.term_buffer.len)], doc, .once);
+                    if (schema.column) try field.column.values.append(b.gpa, term);
+                }
+                if (schema.column) try field.column.close(b.gpa, schema, values.len);
+            },
             .numeric => {
                 for (values) |v| try field.column.values.append(b.gpa, v.numeric);
                 try field.column.close(b.gpa, schema, values.len);
@@ -547,7 +553,7 @@ pub const Builder = struct {
                 .{ .at = .{ .position = start.position + t.position, .start = start.byte + t.start, .end = start.byte + t.end } }
             else
                 .{ .at = .{ .position = start.position + t.position } };
-            try b.note(field, t.term, doc, token);
+            _ = try b.note(field, t.term, doc, token);
         }
         at.position +|= text_gap;
         at.byte += @intCast(text.len + 1);
@@ -557,9 +563,10 @@ pub const Builder = struct {
     /// comes, counted each time, or counted with where it is.
     const Occurrence = union(enum) { once, counted, at: positions.Token };
 
-    /// Counts one occurrence of `term` in `doc`. A posting's tokens are as
-    /// many as it counts, even after a failure.
-    fn note(b: *Builder, field: *Field, term: []const u8, doc: u32, occurrence: Occurrence) Allocator.Error!void {
+    /// Counts one occurrence of `term` in `doc`; which of the field's terms
+    /// it is, as they were met. A posting's tokens are as many as it counts,
+    /// even after a failure.
+    fn note(b: *Builder, field: *Field, term: []const u8, doc: u32, occurrence: Occurrence) Allocator.Error!u32 {
         const slot = try field.places.getOrPut(b.gpa, term);
         if (!slot.found_existing) {
             errdefer _ = field.places.remove(term);
@@ -567,14 +574,16 @@ pub const Builder = struct {
             slot.value_ptr.* = @intCast(field.terms.items.len);
             try field.terms.append(b.gpa, .{});
         }
-        const t = &field.terms.items[slot.value_ptr.*];
+        const met = slot.value_ptr.*;
+        const t = &field.terms.items[met];
         if (occurrence == .at) try t.tokens.ensureUnusedCapacity(b.gpa, 1);
         const items = t.postings.items;
         if (items.len == 0 or items[items.len - 1].doc != doc) {
             try t.postings.append(b.gpa, .{ .doc = doc, .freq = 0 });
-        } else if (occurrence == .once) return;
+        } else if (occurrence == .once) return met;
         t.postings.items[t.postings.items.len - 1].freq += 1;
         if (occurrence == .at) t.tokens.appendAssumeCapacity(occurrence.at);
+        return met;
     }
 
     /// The segment's file, as segment `segment`: its bytes, the caller's.
@@ -599,9 +608,17 @@ pub const Builder = struct {
         var indexed: u32 = 0;
         for (b.fields) |f| indexed += @intFromBool(f.terms.items.len > 0);
         try terms.begin(gpa, &dictionary, indexed);
-        for (b.schema, b.fields, 0..) |schema, *field, place| {
+        const cols = try gpa.alloc(Gathered, b.schema.len);
+        defer gpa.free(cols);
+        for (b.fields, cols) |f, *c| c.* = f.column;
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        for (b.schema, b.fields, cols, 0..) |schema, *field, *column, place| {
             if (field.terms.items.len == 0) continue;
-            try b.writeField(schema, field, @intCast(place), &stream, &entry, &dictionary);
+            // The place each term takes, by when it was met.
+            const placed = try arena.allocator().alloc(u32, if (schema.column) field.terms.items.len else 0);
+            try b.writeField(schema, field, @intCast(place), &stream, &entry, &dictionary, placed);
+            if (schema.column) column.values = try placesOf(arena.allocator(), schema, column, placed);
         }
         stream.end(.postings);
 
@@ -620,12 +637,9 @@ pub const Builder = struct {
         defer gpa.free(lengths);
         const totals = try gpa.alloc(u64, b.schema.len);
         defer gpa.free(totals);
-        const cols = try gpa.alloc(Gathered, b.schema.len);
-        defer gpa.free(cols);
-        for (b.fields, lengths, totals, cols) |f, *l, *t, *c| {
+        for (b.fields, lengths, totals) |f, *l, *t| {
             l.* = f.lengths.items;
             t.* = f.total;
-            c.* = f.column;
         }
         entry.clearRetainingCapacity();
         try appendLengths(gpa, &entry, b.schema, lengths, totals);
@@ -642,7 +656,22 @@ pub const Builder = struct {
         try stream.finish();
     }
 
-    fn writeField(b: *Builder, schema: Schema.Field, field: *Field, place: u32, stream: *files.Stream, entry: *std.ArrayList(u8), dictionary: *std.ArrayList(u8)) WriteError!void {
+    /// The column of a keyword as it is written: of each of its terms, the
+    /// place `placed` gives it.
+    fn placesOf(arena: Allocator, schema: Schema.Field, column: *const Gathered, placed: []const u32) Allocator.Error!std.ArrayList(u64) {
+        var out: std.ArrayList(u64) = try .initCapacity(arena, column.values.items.len);
+        // What stands for no value before the first is 0, not a term.
+        var any = schema.arity != .optional;
+        for (column.values.items, 0..) |met, doc| {
+            any = any or column.present.items[doc / 64] & (@as(u64, 1) << @intCast(doc % 64)) != 0;
+            out.appendAssumeCapacity(if (any) placed[@intCast(met)] else 0);
+        }
+        return out;
+    }
+
+    /// Writes the terms of `field`; the place each takes goes to `placed`,
+    /// by when it was met, unless that is empty.
+    fn writeField(b: *Builder, schema: Schema.Field, field: *Field, place: u32, stream: *files.Stream, entry: *std.ArrayList(u8), dictionary: *std.ArrayList(u8), placed: []u32) WriteError!void {
         const gpa = b.gpa;
         // The terms in byte order: distinct, so no order of equals to keep.
         const order = try gpa.alloc(Order, field.terms.items.len);
@@ -651,6 +680,9 @@ pub const Builder = struct {
         var n: usize = 0;
         while (it.next()) |e| : (n += 1) order[n] = .{ .term = e.key_ptr.*, .index = e.value_ptr.* };
         std.mem.sortUnstable(Order, order, {}, Order.lessThan);
+        if (placed.len > 0) for (order, 0..) |o, at| {
+            placed[o.index] = @intCast(at);
+        };
         var writer: terms.FieldWriter = .init(gpa);
         defer writer.deinit();
         var slices: std.ArrayList([]const positions.Token) = .empty;

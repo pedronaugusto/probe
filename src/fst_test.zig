@@ -86,6 +86,44 @@ fn againstMap(_: void, case: *shakedown.Case) anyerror!void {
     try expect.equal(@as(?fst.Fst.Walk.Entry, null), try walk.next());
 }
 
+/// An FST that gives each key its place among them: a place gives its key
+/// back, and any key its place among those held.
+fn placesRead(_: void, case: *shakedown.Case) anyerror!void {
+    const s = case.source;
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var keys: std.StringArrayHashMapUnmanaged(void) = .empty;
+    for (0..gen.intRange(s, usize, 0, 40)) |_| {
+        var buffer: [max_key]u8 = undefined;
+        try keys.put(arena.allocator(), try arena.allocator().dupe(u8, drawKey(s, &buffer)), {});
+    }
+    const pairs = try arena.allocator().alloc(Pair, keys.count());
+    for (pairs, keys.keys()) |*p, k| p.* = .{ .key = k, .value = 0 };
+    std.sort.pdq(Pair, pairs, {}, lessThan);
+    for (pairs, 0..) |*p, place| p.value = place;
+    const bytes = try build(gpa, pairs);
+    defer gpa.free(bytes);
+    const f = try fst.Fst.parse(bytes);
+    var out: [max_key]u8 = undefined;
+    for (pairs) |p| {
+        try testing.expectEqualStrings(p.key, try f.keyOf(p.value, &out));
+        if (p.key.len > 0) try expect.failure(error.Corrupt, f.keyOf(p.value, out[0 .. p.key.len - 1]));
+    }
+    try expect.failure(error.Corrupt, f.keyOf(pairs.len, &out));
+    for (0..20) |_| {
+        var buffer: [max_key]u8 = undefined;
+        const key = drawKey(s, &buffer);
+        var before: u64 = 0;
+        for (pairs) |p| before += @intFromBool(std.mem.order(u8, p.key, key) == .lt);
+        try expect.equal(fst.Fst.Rank{ .before = before, .held = keys.contains(key) }, try f.rank(key));
+    }
+}
+
+test "a key's place gives the key back, and any key has its place among those held" {
+    try shakedown.check(testing.allocator, {}, placesRead, .{ .seed = 0x706c_6163, .cases = 2000 });
+}
+
 test "any keys with any values read back, and walk in order by prefix" {
     try shakedown.check(testing.allocator, {}, againstMap, .{ .seed = 0x66737431, .cases = 3000 });
 }
@@ -218,7 +256,12 @@ fn anyBytes(_: void, case: *shakedown.Case) anyerror!void {
         break :good buffer[0..file.len];
     };
     const f = fst.Fst.parse(bytes) catch return;
-    for ([_][]const u8{ "", "ab", "abc", "b", "zz", "q" }) |key| _ = f.get(key) catch {};
+    for ([_][]const u8{ "", "ab", "abc", "b", "zz", "q" }) |key| {
+        _ = f.get(key) catch {};
+        _ = f.rank(key) catch {};
+    }
+    var held: [max_key]u8 = undefined;
+    for ([_]u64{ 0, 1, 3, 900, std.math.maxInt(u64) }) |value| _ = f.keyOf(value, &held) catch {};
     var key: [max_key]u8 = undefined;
     var frames: [max_key + 1]fst.Fst.Frame = undefined;
     var walk = f.walk("", &key, &frames) catch return;

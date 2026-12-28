@@ -14,6 +14,7 @@ const Entry = struct {
     level: []const u8,
     message: []const u8,
     note: []const u8 = "",
+    host: []const u8 = "",
 
     pub const probe = .{
         .id = .seq,
@@ -22,6 +23,7 @@ const Entry = struct {
             .level = .{ .keyword = .{ .stored = true } },
             .message = .{ .text = .{ .positions = true, .offsets = true, .analysis = .words_and_identifiers, .bm25 = .{ .k1 = 0.9 } } },
             .note = .{ .text = .{} },
+            .host = .{ .keyword = .{ .column = true } },
         },
     };
 };
@@ -29,11 +31,12 @@ const Entry = struct {
 test "a document type's declaration is its schema, its fields in the order declared" {
     const S = Schema.Of(Entry);
     try testing.expectEqualStrings("seq", S.id_field);
-    try expect.equal(@as(usize, 4), S.all.len);
+    try expect.equal(@as(usize, 5), S.all.len);
     try testing.expectEqualStrings("at", S.all[0].name);
     try expect.equal(Schema.Kind.numeric, S.all[0].kind);
     try expect.equal(Schema.Kind.keyword, S.all[1].kind);
-    try testing.expect(S.all[1].stored);
+    try testing.expect(S.all[1].stored and !S.all[1].hasColumn());
+    try testing.expect(S.all[S.indexOf("host")].hasColumn());
     const message = S.all[S.indexOf("message")];
     try expect.equal(Schema.Kind.text, message.kind);
     try testing.expect(message.positions and message.offsets);

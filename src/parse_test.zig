@@ -65,6 +65,8 @@ fn equal(a: *const Node, b: *const Node) bool {
         },
         .not => |child| equal(child, b.not),
         .boost => |x| x.by == b.boost.by and equal(x.node, b.boost.node),
+        // The language has no word for one.
+        .adjust => false,
     };
 }
 
@@ -325,7 +327,7 @@ fn print(out: *std.Io.Writer, node: *const Node) !void {
         .range => |r| try out.print("n:[{d} TO {d}]", .{ r.min, r.max }),
         .has => |place| try out.print("{s}:*", .{schema[place].name}),
         .all => try out.writeAll("*"),
-        .none => unreachable,
+        .none, .adjust => unreachable, // unreachable: `treeOf` makes neither
         .@"and", .@"or" => |children| {
             try out.writeByte('(');
             for (children, 0..) |*c, i| {

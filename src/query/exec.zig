@@ -44,6 +44,8 @@
 const std = @import("std");
 const aegis = @import("aegis");
 const Tree = @import("Tree.zig");
+const adjust = @import("adjust.zig");
+const ordering = @import("order.zig");
 const phrase = @import("phrase.zig");
 const fuzzy = @import("fuzzy.zig");
 const wand = @import("wand.zig");
@@ -70,53 +72,17 @@ const block_len = 128;
 
 pub const Error = error{ TooManyTerms, Canceled, ReadFailed, Corrupt, OutOfMemory };
 
-/// A document a query matched: its segment's place in the snapshot, its
-/// doc id there and its score.
-pub const Hit = struct {
-    segment: u32,
-    doc: u32,
-    score: f32,
-    /// Its sort key when hits are sorted by a column: the value, or its
-    /// complement for a descending sort, so the lowest ranks first.
-    key: u64 = 0,
-    /// It has no value in that column, and ranks after every hit that has.
-    absent: bool = false,
-
-    /// Whether `a` ranks before `b`: a higher score, or an equal one
-    /// earlier in the snapshot.
-    pub fn before(a: Hit, b: Hit) bool {
-        if (a.score != b.score) return a.score > b.score;
-        if (a.segment != b.segment) return a.segment < b.segment;
-        return a.doc < b.doc;
-    }
-
-    /// Whether `a` ranks before `b` sorted by `order`: by score, or by key
-    /// and then by place in the snapshot.
-    pub fn ranks(order: Order, a: Hit, b: Hit) bool {
-        if (order == .score) return a.before(b);
-        if (a.absent != b.absent) return b.absent;
-        if (a.key != b.key) return a.key < b.key;
-        if (a.segment != b.segment) return a.segment < b.segment;
-        return a.doc < b.doc;
-    }
-};
-
-/// How hits are ordered.
-pub const Order = union(enum) {
-    /// Highest score first, equal scores by place in the snapshot.
-    score,
-    /// By the column of the numeric field at `field`, lowest first or
-    /// highest, equal values by place and a document with none last. One
-    /// with several stands by its lowest, or its highest when that is first.
-    column: struct { field: u32, descending: bool = false },
-};
+pub const Hit = ordering.Hit;
 
 pub const Options = struct {
     /// The most hits to give, at least 1.
     top: u32 = 10,
-    order: Order = .score,
-    /// Only hits that rank after this one, as `order` ranks: the last of
-    /// a page, so the next page goes on from it.
+    /// What hits are ordered by, each key where those before it are equal,
+    /// and equal hits by their place in the snapshot; by the score when there
+    /// is none.
+    order: []const ordering.Key = &.{},
+    /// Only hits that rank after this one, a document of the snapshot, as
+    /// `order` ranks: the last of a page, so the next page goes on from it.
     after: ?Hit = null,
     limits: Limits = .{},
     /// Whether a disjunction at the root runs block-max WAND; else every
@@ -144,29 +110,29 @@ pub fn search(gpa: Allocator, io: Io, snapshot: *const Reader, root: *const Node
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     var run: Run = try .init(arena.allocator(), io, snapshot, root, options.limits);
-    var best: Best = .{ .gpa = gpa, .top = options.top, .order = options.order, .after = options.after };
-    defer best.deinit();
     var report: Report = .{};
     defer if (options.report) |r| {
         r.* = report;
     };
+    if (!ordering.byScore(options.order)) {
+        var sorter: ordering.Sorter = try .init(arena.allocator(), snapshot, options.order, options.top, options.after);
+        return sorted(gpa, &run, &sorter, &report);
+    }
+    var best: Best = .{ .gpa = gpa, .top = options.top, .after = options.after };
+    defer best.deinit();
     for (snapshot.segments, 0..) |*s, place| {
         var it = try run.compile(s);
         defer run.reset();
-        if (options.wand and options.order == .score and it.kind == .@"or") {
+        if (options.wand and it.kind == .@"or") {
             report.pruned = true;
             try wandSegment(&run, &best, &report, @intCast(place), s, it.kind.@"or");
             continue;
         }
-        if (options.wand and options.order == .score and it.kind == .@"and" and it.kind.@"and".positive.len > 0) {
+        if (options.wand and it.kind == .@"and" and it.kind.@"and".positive.len > 0) {
             report.pruned = true;
             try conjunctionSegment(&run, &best, &report, @intCast(place), s, it.kind.@"and");
             continue;
         }
-        var column: ?columns.ValuesCursor = switch (options.order) {
-            .score => null,
-            .column => |c| .init(s.read().valuesOf(c.field)),
-        };
         var doc: u32 = 0;
         while (true) : (doc += 1) {
             doc = try it.seek(doc);
@@ -174,17 +140,30 @@ pub fn search(gpa: Allocator, io: Io, snapshot: *const Reader, root: *const Node
             try run.collected();
             if (s.isDeleted(doc)) continue;
             report.scored += 1;
-            var hit: Hit = .{ .segment = @intCast(place), .doc = doc, .score = try it.score() };
-            if (column) |*c| {
-                const by = options.order.column;
-                const v = if (s.read().has(by.field, doc)) try c.extreme(doc, if (by.descending) .greatest else .least) else null;
-                hit.key = if (v) |x| if (by.descending) ~x else x else 0;
-                hit.absent = v == null;
-            }
-            try best.add(hit);
+            try best.add(.{ .segment = @intCast(place), .doc = doc, .score = try it.score() });
         }
     }
     return best.finish();
+}
+
+/// As `search`, by `sorter`'s keys: every document that matches is scored.
+fn sorted(gpa: Allocator, run: *Run, sorter: *ordering.Sorter, report: *Report) Error![]Hit {
+    for (sorter.snapshot.segments, 0..) |*s, place| {
+        var it = try run.compile(s);
+        defer run.reset();
+        try sorter.enter(@intCast(place));
+        var doc: u32 = 0;
+        while (true) : (doc += 1) {
+            doc = try it.seek(doc);
+            if (doc == done) break;
+            try run.collected();
+            if (s.isDeleted(doc)) continue;
+            report.scored += 1;
+            try sorter.add(.{ .segment = @intCast(place), .doc = doc, .score = try it.score() });
+        }
+        try sorter.leave();
+    }
+    return sorter.finish(gpa);
 }
 
 /// A conjunction's best hits in one segment, its blocks skipped by their
@@ -372,7 +351,6 @@ const done = std.math.maxInt(u32);
 const Best = struct {
     gpa: Allocator,
     top: u32,
-    order: Order = .score,
     after: ?Hit = null,
     heap: std.ArrayList(Hit) = .empty,
 
@@ -387,10 +365,10 @@ const Best = struct {
 
     fn add(b: *Best, hit: Hit) Allocator.Error!void {
         // A page goes on from the hit that ended the one before.
-        if (b.after) |after| if (!Hit.ranks(b.order, after, hit)) return;
+        if (b.after) |after| if (!after.before(hit)) return;
         const items = b.heap.items;
         if (items.len == b.top) {
-            if (!Hit.ranks(b.order, hit, items[0])) return;
+            if (!hit.before(items[0])) return;
             items[0] = hit;
             b.down(0);
             return;
@@ -399,7 +377,7 @@ const Best = struct {
         var i = b.heap.items.len - 1;
         while (i > 0) {
             const parent = (i - 1) / 2;
-            if (!Hit.ranks(b.order, b.heap.items[parent], b.heap.items[i])) break;
+            if (!b.heap.items[parent].before(b.heap.items[i])) break;
             std.mem.swap(Hit, &b.heap.items[parent], &b.heap.items[i]);
             i = parent;
         }
@@ -413,7 +391,7 @@ const Best = struct {
         while (true) {
             var worst = i;
             for ([_]usize{ 2 * i + 1, 2 * i + 2 }) |child| {
-                if (child < items.len and Hit.ranks(b.order, items[worst], items[child])) worst = child;
+                if (child < items.len and items[worst].before(items[child])) worst = child;
             }
             if (worst == i) return;
             std.mem.swap(Hit, &items[i], &items[worst]);
@@ -422,7 +400,11 @@ const Best = struct {
     }
 
     fn finish(b: *Best) Allocator.Error![]Hit {
-        std.mem.sortUnstable(Hit, b.heap.items, b.order, Hit.ranks);
+        std.mem.sortUnstable(Hit, b.heap.items, {}, struct {
+            fn lessThan(_: void, a: Hit, c: Hit) bool {
+                return a.before(c);
+            }
+        }.lessThan);
         return b.heap.toOwnedSlice(b.gpa);
     }
 };
@@ -553,6 +535,7 @@ const Plan = union(enum) {
     @"or": []const Plan,
     not: *const Plan,
     boost: struct { plan: *const Plan, by: f32 },
+    adjust: struct { plan: *const Plan, by: Tree.Adjust },
 };
 
 /// `bytes` as the index holds them in the field at `place`: cut to its
@@ -608,6 +591,11 @@ fn planOf(arena: Allocator, io: Io, snapshot: *const Reader, stats: *const Stats
             p.* = try planOf(arena, io, snapshot, stats, b.node);
             return .{ .boost = .{ .plan = p, .by = b.by } };
         },
+        .adjust => |x| {
+            const p = try arena.create(Plan);
+            p.* = try planOf(arena, io, snapshot, stats, x.node);
+            return .{ .adjust = .{ .plan = p, .by = x } };
+        },
     };
 }
 
@@ -629,6 +617,7 @@ const Iter = struct {
         @"or": []Iter,
         not: *Not,
         boost: *Boost,
+        adjust: *Adjust,
     };
 
     /// Its first document at or past `target`; where it stands when that
@@ -650,6 +639,7 @@ const Iter = struct {
             },
             .not => |n| try n.seek(target),
             .boost => |b| try b.child.seek(target),
+            .adjust => |a| try a.child.seek(target),
         };
         it.doc = d;
         return d;
@@ -672,6 +662,7 @@ const Iter = struct {
                 break :sum sum;
             },
             .boost => |b| (try b.child.score()) * b.by,
+            .adjust => |a| (try a.child.score()) * try a.factorOf(it.doc.?),
         };
     }
 
@@ -686,6 +677,7 @@ const Iter = struct {
             .@"and" => |a| if (a.positive.len == 0) 1 else boundOf(a.positive),
             .@"or" => |children| boundOf(children),
             .boost => |b| wand.boost(b.child.bound(), b.by),
+            .adjust => |a| wand.boost(a.child.bound(), a.most()),
         };
     }
 
@@ -698,6 +690,10 @@ const Iter = struct {
             .boost => |b| {
                 const c = try b.child.blockBound(target);
                 return .{ .bound = wand.boost(c.bound, b.by), .last = c.last };
+            },
+            .adjust => |a| {
+                const c = try a.child.blockBound(target);
+                return .{ .bound = wand.boost(c.bound, a.most()), .last = c.last };
             },
             else => .{ .bound = it.bound(), .last = done - 1 },
         };
@@ -720,6 +716,7 @@ const Iter = struct {
             },
             .not => |n| n.docs,
             .boost => |b| b.child.cost(),
+            .adjust => |a| a.child.cost(),
         };
     }
 };
@@ -1015,6 +1012,30 @@ const Boost = struct {
     by: f32,
 };
 
+/// A clause whose score a field's value raises.
+const Adjust = struct {
+    child: Iter,
+    segment: *const segment.read.Segment,
+    by: Tree.Adjust,
+    kind: Schema.ValueKind,
+    cursor: columns.ValuesCursor,
+
+    /// What the score of `doc` is multiplied by: of several values, by the
+    /// one that raises it most; 1 with none.
+    fn factorOf(a: *Adjust, doc: u32) Error!f32 {
+        if (!a.segment.has(a.by.field, doc)) return 1;
+        const span = try a.cursor.span(doc);
+        var gain: f64 = 0;
+        for (span.from..span.to) |at| gain = @max(gain, a.by.curve.gain(a.kind, try a.cursor.column.get(at)));
+        return adjust.factor(a.by.weight, gain);
+    }
+
+    /// The most `factorOf` gives.
+    fn most(a: *const Adjust) f32 {
+        return adjust.factor(a.by.weight, 1);
+    }
+};
+
 fn compileNode(r: *Run, seg: *const segment.read.Segment, plan: *const Plan) Error!Iter {
     const arena = r.segment_arena.allocator();
     return switch (plan.*) {
@@ -1083,6 +1104,17 @@ fn compileNode(r: *Run, seg: *const segment.read.Segment, plan: *const Plan) Err
             const it = try arena.create(Boost);
             it.* = .{ .child = try compileNode(r, seg, b.plan), .by = b.by };
             return .{ .kind = .{ .boost = it } };
+        },
+        .adjust => |x| {
+            const it = try arena.create(Adjust);
+            it.* = .{
+                .child = try compileNode(r, seg, x.plan),
+                .segment = seg,
+                .by = x.by,
+                .kind = r.schema[x.by.field].value,
+                .cursor = .init(seg.valuesOf(x.by.field)),
+            };
+            return .{ .kind = .{ .adjust = it } };
         },
     };
 }

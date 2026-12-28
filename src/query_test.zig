@@ -37,7 +37,7 @@ const Node = Tree.Node;
 const schema = [_]Schema.Field{
     .{ .name = "body", .kind = .text, .positions = true, .analysis = .words_and_identifiers, .bm25 = .{ .k1 = 0.9, .b = 0.4 } },
     .{ .name = "title", .kind = .text },
-    .{ .name = "tag", .kind = .keyword },
+    .{ .name = "tag", .kind = .keyword, .column = true },
     .{ .name = "n", .kind = .numeric, .value = .unsigned },
     .{ .name = "serial", .kind = .keyword, .stored = true },
 };
@@ -170,7 +170,7 @@ fn queryOf(arena: std.mem.Allocator, s: *shakedown.Source, depth: u8) !Node {
         8 => .all,
         else => .none,
     };
-    return switch (gen.intRange(s, u8, 0, 3)) {
+    return switch (gen.intRange(s, u8, 0, 4)) {
         0, 1 => |kind| b: {
             const children = try arena.alloc(Node, gen.intRange(s, usize, 1, 4));
             for (children) |*c| c.* = try queryOf(arena, s, depth - 1);
@@ -181,12 +181,31 @@ fn queryOf(arena: std.mem.Allocator, s: *shakedown.Source, depth: u8) !Node {
             child.* = try queryOf(arena, s, depth - 1);
             break :b .{ .not = child };
         },
+        3 => b: {
+            const child = try arena.create(Node);
+            child.* = try queryOf(arena, s, depth - 1);
+            break :b adjusted(child, s);
+        },
         else => b: {
             const child = try arena.create(Node);
             child.* = try queryOf(arena, s, depth - 1);
             break :b .{ .boost = .{ .node = child, .by = ([_]f32{ 0, 0.5, 1.5, 2 })[gen.intRange(s, usize, 0, 3)] } };
         },
     };
+}
+
+/// `child` adjusted by `n`, whose values are 0 to 1500.
+fn adjusted(child: *const Node, s: *shakedown.Source) Node {
+    return .{ .adjust = .{
+        .node = child,
+        .field = n_field,
+        .curve = switch (gen.intRange(s, u8, 0, 2)) {
+            0 => .value,
+            1 => .{ .saturation = 100 },
+            else => .{ .nearness = .{ .origin = 700, .scale = 30 } },
+        },
+        .weight = ([_]f32{ 0, 0.1, 1, 7 })[gen.intRange(s, usize, 0, 3)],
+    } };
 }
 
 /// Fills `w` with up to `segments` commits of up to `docs` documents each,
@@ -293,6 +312,29 @@ fn matchesReference(id_kind: IdKind, case: *shakedown.Case) anyerror!void {
     try expectQueries(arena, s, &r, before);
 }
 
+/// The hits by one to three keys, and the page after one of them, are the
+/// reference's.
+fn expectSorted(s: *shakedown.Source, r: *const Reader, ref: reference.Snapshot, root: *const Node, top: u32) !void {
+    const gpa = testing.allocator;
+    var keys: [3]query.order.Key = undefined;
+    const by = keys[0..gen.intRange(s, usize, 1, keys.len)];
+    for (by) |*k| k.* = switch (gen.intRange(s, u8, 0, 2)) {
+        0 => .score,
+        1 => .{ .column = .{ .field = tag, .descending = gen.boolean(s) } },
+        else => .{ .column = .{ .field = n_field, .descending = gen.boolean(s) } },
+    };
+    const want = try ref.searchBy(gpa, root, 2 * top, by);
+    defer gpa.free(want);
+    const first = try exec.search(gpa, io, r, root, .{ .top = top, .order = by });
+    defer gpa.free(first);
+    try expect.equalSlices(exec.Hit, want[0..@min(want.len, top)], first);
+    if (want.len == 0) return;
+    const at = gen.intRange(s, usize, 0, @min(want.len, top) - 1);
+    const page = try exec.search(gpa, io, r, root, .{ .top = top, .order = by, .after = want[at] });
+    defer gpa.free(page);
+    try expect.equalSlices(exec.Hit, want[at + 1 ..][0..@min(want.len - at - 1, top)], page);
+}
+
 /// Queries of every shape over `r`, each equal to the reference's: its
 /// best hits, top 1000 among them, a page after one of them, its count.
 fn expectQueries(arena: std.mem.Allocator, s: *shakedown.Source, r: *const Reader, ref: reference.Snapshot) !void {
@@ -304,6 +346,7 @@ fn expectQueries(arena: std.mem.Allocator, s: *shakedown.Source, r: *const Reade
         const wand = gen.boolean(s);
         _ = try expectHits(r, ref, &root, top, wand);
         try expectPage(r, ref, &root, top, wand, gen.intRange(s, u32, 0, 20));
+        try expectSorted(s, r, ref, &root, gen.intRange(s, u32, 1, 50));
         try expect.equal(try ref.count(gpa, &root), try exec.count(gpa, io, r, &root, .{}));
     }
 }
@@ -325,8 +368,13 @@ var exhaustive_scored: u64 = 0;
 fn disjunctionOf(arena: std.mem.Allocator, s: *shakedown.Source) !Node {
     const children = try arena.alloc(Node, gen.intRange(s, usize, 2, 5));
     for (children) |*c| {
-        c.* = switch (gen.intRange(s, u8, 0, 5)) {
+        c.* = switch (gen.intRange(s, u8, 0, 6)) {
             0, 1 => .{ .term = .{ .field = body, .bytes = termOf(s) } },
+            6 => b: {
+                const child = try arena.create(Node);
+                child.* = .{ .term = .{ .field = body, .bytes = termOf(s) } };
+                break :b adjusted(child, s);
+            },
             2 => .{ .term = .{ .field = title, .bytes = termOf(s) } },
             3 => b: {
                 const child = try arena.create(Node);
@@ -559,6 +607,15 @@ test "a query outside its schema or limits is refused" {
     try expect.failure(error.Invalid, Tree.check(&.{ .fuzzy = .{ .field = n_field, .bytes = "a", .edits = 1 } }, &schema, limits));
     try expect.failure(error.Invalid, Tree.check(&.{ .range = .{ .field = tag, .min = 0, .max = 1 } }, &schema, limits));
     try expect.failure(error.Invalid, Tree.check(&.{ .boost = .{ .node = &ok, .by = std.math.nan(f32) } }, &schema, limits));
+    const steep: Tree.Adjust = .{ .node = &ok, .field = n_field, .curve = .{ .saturation = 1 }, .weight = 1 };
+    try Tree.check(&.{ .adjust = steep }, &schema, limits);
+    var wrong: [5]Tree.Adjust = @splat(steep);
+    wrong[0].field = tag;
+    wrong[1].weight = -1;
+    wrong[2].weight = std.math.inf(f32);
+    wrong[3].curve = .{ .saturation = 0 };
+    wrong[4].curve = .{ .nearness = .{ .origin = 1, .scale = std.math.nan(f64) } };
+    for (wrong) |a| try expect.failure(error.Invalid, Tree.check(&.{ .adjust = a }, &schema, limits));
     try expect.failure(error.TooManyClauses, Tree.check(&.{ .@"or" = &.{ ok, ok, ok } }, &schema, limits));
     const inner: Node = .{ .not = &ok };
     try expect.failure(error.TooDeep, Tree.check(&.{ .not = &inner }, &schema, limits));
@@ -795,7 +852,12 @@ fn queryDamaged(s: *shakedown.Source, arena: std.mem.Allocator, owned: std.Array
             2 => try conjunctionOf(arena, s),
             else => try phraseOf(arena, s),
         };
-        const order: exec.Order = if (gen.intRange(s, u8, 0, 3) == 0) .{ .column = .{ .field = n_field, .descending = gen.boolean(s) } } else .score;
+        const keys = [_]query.order.Key{
+            .{ .column = .{ .field = if (gen.boolean(s)) n_field else tag, .descending = gen.boolean(s) } },
+            .score,
+            .{ .column = .{ .field = n_field } },
+        };
+        const order = keys[0..if (gen.intRange(s, u8, 0, 3) == 0) gen.intRange(s, usize, 1, keys.len) else 0];
         const options: exec.Options = .{ .top = gen.intRange(s, u32, 1, 50), .order = order, .wand = gen.boolean(s) };
         if (exec.search(gpa, io, &r, &root, options)) |hits| {
             defer gpa.free(hits);

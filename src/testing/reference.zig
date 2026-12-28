@@ -251,6 +251,11 @@ pub const Snapshot = struct {
             },
             .not => |child| return if (try s.score(gpa, child, d) == null) 1 else null,
             .boost => |b| return if (try s.score(gpa, b.node, d)) |v| v * b.by else null,
+            // Every document here has one value.
+            .adjust => |a| {
+                const v = try s.score(gpa, a.node, d) orelse return null;
+                return v * query.adjust.factor(a.weight, a.curve.gain(s.schema[a.field].value, d.values[a.field].numeric));
+            },
         }
     }
 
@@ -293,6 +298,17 @@ pub const Snapshot = struct {
             },
             .not => |child| return if (try s.score64(gpa, child, d) == null) 1 else null,
             .boost => |b| return if (try s.score64(gpa, b.node, d)) |v| v * b.by else null,
+            // The curves as they are defined, of an unsigned number.
+            .adjust => |a| {
+                const v = try s.score64(gpa, a.node, d) orelse return null;
+                const x: f64 = @floatFromInt(d.values[a.field].numeric);
+                const gain = switch (a.curve) {
+                    .value => @min(x, 1.0),
+                    .saturation => |pivot| x / (x + pivot),
+                    .nearness => |n| n.scale / (n.scale + @abs(x - @as(f64, @floatFromInt(n.origin)))),
+                };
+                return v * (1 + a.weight * gain);
+            },
             else => return if (try s.score(gpa, node, d)) |v| v else null,
         }
     }
@@ -314,22 +330,42 @@ pub const Snapshot = struct {
 
     /// The `top` best live hits, best first, which the caller frees.
     pub fn search(s: Snapshot, gpa: Allocator, root: *const Node, top: u32) Allocator.Error![]exec.Hit {
-        var hits: std.ArrayList(exec.Hit) = .empty;
-        defer hits.deinit(gpa);
+        return s.searchBy(gpa, root, top, &.{.score});
+    }
+
+    /// As `search`, by `keys`, each where those before it are equal: the
+    /// values compared as they are, whatever their segment.
+    pub fn searchBy(s: Snapshot, gpa: Allocator, root: *const Node, top: u32, keys: []const query.order.Key) Allocator.Error![]exec.Hit {
+        const Found = struct { hit: exec.Hit, values: []const Value };
+        var found: std.ArrayList(Found) = .empty;
+        defer found.deinit(gpa);
         var scratch: std.heap.ArenaAllocator = .init(gpa);
         defer scratch.deinit();
         for (s.docs) |d| {
             if (d.deleted) continue;
             defer _ = scratch.reset(.retain_capacity);
-            if (try s.score(scratch.allocator(), root, d)) |v| try hits.append(gpa, .{ .segment = d.segment, .doc = d.doc, .score = v });
+            if (try s.score(scratch.allocator(), root, d)) |v| try found.append(gpa, .{ .hit = .{ .segment = d.segment, .doc = d.doc, .score = v }, .values = d.values });
         }
-        std.mem.sortUnstable(exec.Hit, hits.items, {}, struct {
-            fn lessThan(_: void, a: exec.Hit, b: exec.Hit) bool {
-                return a.before(b);
+        std.mem.sortUnstable(Found, found.items, keys, struct {
+            fn lessThan(by: []const query.order.Key, a: Found, b: Found) bool {
+                for (by) |key| switch (key) {
+                    .score => if (a.hit.score != b.hit.score) return a.hit.score > b.hit.score,
+                    .column => |c| {
+                        const order = switch (a.values[c.field]) {
+                            .numeric => |v| std.math.order(v, b.values[c.field].numeric),
+                            .keyword => |v| std.mem.order(u8, v, b.values[c.field].keyword),
+                            .text, .stored => unreachable, // unreachable: neither has a column
+                        };
+                        if (order != .eq) return (order == .gt) == c.descending;
+                    },
+                };
+                if (a.hit.segment != b.hit.segment) return a.hit.segment < b.hit.segment;
+                return a.hit.doc < b.hit.doc;
             }
         }.lessThan);
-        hits.shrinkRetainingCapacity(@min(hits.items.len, top));
-        return hits.toOwnedSlice(gpa);
+        const out = try gpa.alloc(exec.Hit, @min(found.items.len, top));
+        for (out, found.items[0..out.len]) |*o, one| o.* = one.hit;
+        return out;
     }
 
     pub fn count(s: Snapshot, gpa: Allocator, root: *const Node) Allocator.Error!u64 {

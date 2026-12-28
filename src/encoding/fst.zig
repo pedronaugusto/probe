@@ -210,6 +210,65 @@ pub const Fst = struct {
         return std.math.add(u64, out, node.final_out) catch error.Corrupt;
     }
 
+    /// The key whose value is `value`, in `buffer`, of an FST whose values
+    /// rise with its keys; `Corrupt` when it holds none, or one longer than
+    /// `buffer`.
+    pub fn keyOf(f: Fst, value: u64, buffer: []u8) Error![]const u8 {
+        var address = f.root;
+        var left = value;
+        var len: usize = 0;
+        while (true) {
+            const node = try f.nodeAt(address);
+            if (node.final and node.final_out == left) return buffer[0..len];
+            // The last transition whose keys begin at the value or before it.
+            var at = node.pairs;
+            var into: ?struct { label: u8, pair: Pair } = null;
+            for (node.labels) |label| {
+                const t = try f.pairAt(&at, address);
+                if (t.out > left) break;
+                into = .{ .label = label, .pair = t };
+            }
+            const next = into orelse return error.Corrupt;
+            if (len == buffer.len) return error.Corrupt;
+            buffer[len] = next.label;
+            len += 1;
+            left -= next.pair.out;
+            address = next.pair.target;
+        }
+    }
+
+    /// Where a key is among an FST's: how many come before it, and whether
+    /// the FST holds it.
+    pub const Rank = struct { before: u64, held: bool };
+
+    /// Where `key` is among the keys of an FST that gives each its place
+    /// among them.
+    pub fn rank(f: Fst, key: []const u8) Error!Rank {
+        var address = f.root;
+        var out: u64 = 0;
+        // The place of the first key past those below the node.
+        var end = f.keys;
+        for (key) |byte| {
+            const node = try f.nodeAt(address);
+            var at = node.pairs;
+            var into: ?Pair = null;
+            for (node.labels) |label| {
+                const t = try f.pairAt(&at, address);
+                if (label < byte) continue;
+                if (label > byte) {
+                    end = std.math.add(u64, out, t.out) catch return error.Corrupt;
+                    break;
+                }
+                into = t;
+            }
+            const t = into orelse return .{ .before = end, .held = false };
+            out = std.math.add(u64, out, t.out) catch return error.Corrupt;
+            address = t.target;
+        }
+        const node = try f.nodeAt(address);
+        return .{ .before = out, .held = node.final };
+    }
+
     const Node = struct { final: bool, final_out: u64, labels: []const u8, pairs: usize };
     const Pair = struct { out: u64, target: u64 };
 

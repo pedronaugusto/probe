@@ -170,7 +170,7 @@ test "hits sort by a numeric field and page by cursor, the pages the whole list"
     defer r.deinit();
     var q = try parsed("*");
     defer q.deinit();
-    const sort: Index.Sort = .{ .field = .{ .by = .at, .order = .descending } };
+    const sort: []const Index.Sort = &.{.{ .field = .{ .by = .at, .order = .descending } }};
     var whole = try r.search(io, &q, .{ .top = .literal(10), .sort = sort });
     defer whole.deinit();
     var buffer: [8]u64 = undefined;
@@ -297,7 +297,7 @@ test "a cursor of a commit goes on in another snapshot of it" {
     defer w.deinit(io);
     var q = try parsed("level:ERR");
     defer q.deinit();
-    const sort: Index.Sort = .{ .field = .{ .by = .at } };
+    const sort: []const Index.Sort = &.{.{ .field = .{ .by = .at } }};
     var after: ?Index.Cursor = null;
     for ([_]u64{ 2, 3, 5 }) |seq| {
         const r = try Index.openReader(testing.allocator, io, tmp.dir, .{});
@@ -314,7 +314,7 @@ test "a cursor of a commit goes on in another snapshot of it" {
 fn expectFound(r: *const Index.Reader, text: []const u8, want: []const Entry) !void {
     var q = try parsed(text);
     defer q.deinit();
-    var hits = try r.search(io, &q, .{ .top = .literal(10), .sort = .{ .field = .{ .by = .at } } });
+    var hits = try r.search(io, &q, .{ .top = .literal(10), .sort = &.{.{ .field = .{ .by = .at } }} });
     defer hits.deinit();
     try expect.equal(want.len, hits.hits.len);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -424,6 +424,7 @@ const older = [_][]const u8{
     \\      "offsets": false,
     \\      "analysis": "words",
     \\      "stored": false,
+    \\      "column": false,
     \\      "signed": false
     \\    }
     \\  ],
@@ -446,6 +447,7 @@ const older = [_][]const u8{
     \\      "offsets": false,
     \\      "analysis": "words",
     \\      "stored": false,
+    \\      "column": false,
     \\      "signed": false
     \\    }
     \\  ],
@@ -905,7 +907,7 @@ test "an aegis instant is a numeric field: ranged in its own type, sorted by, re
     // From a millisecond before the epoch on: the signed order holds.
     var q = try b.build(b.range(.at, .fromRaw(-1), null));
     defer q.deinit();
-    var hits = try r.search(io, &q, .{ .sort = .{ .field = .{ .by = .at, .order = .ascending } } });
+    var hits = try r.search(io, &q, .{ .sort = &.{.{ .field = .{ .by = .at, .order = .ascending } }} });
     defer hits.deinit();
     var buffer: [4]u64 = undefined;
     for (hits.hits, buffer[0..hits.hits.len]) |h, *o| o.* = h.id.raw();
@@ -975,7 +977,7 @@ test "floats and booleans are searched by range and sorted, a NaN in no range" {
     try expect.equalSlices(u64, &.{ 0, 1, 2, 7 }, try offersOf(r, "price:[* TO 0]", .{}, &out));
     try expect.equalSlices(u64, &.{ 0, 1, 2, 3, 4, 5, 7 }, try offersOf(r, "price:[* TO *]", .{}, &out));
     try expect.equalSlices(u64, &.{ 0, 2, 4, 6 }, try offersOf(r, "open:true", .{}, &out));
-    try expect.equalSlices(u64, &.{ 7, 0, 1, 2, 3, 4, 5, 6 }, try offersOf(r, "*", .{ .sort = .{ .field = .{ .by = .price } } }, &out));
+    try expect.equalSlices(u64, &.{ 7, 0, 1, 2, 3, 4, 5, 6 }, try offersOf(r, "*", .{ .sort = &.{.{ .field = .{ .by = .price } }} }, &out));
     // Built in code, a range beside a NaN matches nothing.
     for ([_][2]?f64{ .{ std.math.nan(f64), null }, .{ null, std.math.nan(f64) } }) |bounds| {
         var b: Offers.Query.Builder = .init(testing.allocator);

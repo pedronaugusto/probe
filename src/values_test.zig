@@ -181,7 +181,7 @@ fn expectSame(want: Paper, got: Index.Stored) !void {
 fn expectSorted(r: *Index.Reader, model: Model, descending: bool, arena: std.mem.Allocator) !void {
     var q = try Index.Query.parse(testing.allocator, "*", .{});
     defer q.deinit();
-    var hits = try r.search(io, &q, .{ .top = .literal(1000), .sort = .{ .field = .{ .by = .marks, .order = if (descending) .descending else .ascending } } });
+    var hits = try r.search(io, &q, .{ .top = .literal(1000), .sort = &.{.{ .field = .{ .by = .marks, .order = if (descending) .descending else .ascending } }} });
     defer hits.deinit();
     try expect.equal(model.count(), hits.hits.len);
     var before: ?i64 = null;
