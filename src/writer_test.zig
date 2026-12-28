@@ -341,6 +341,22 @@ fn put(w: *Writer, id_kind: IdKind, d: Doc, update: bool) !void {
     if (update) try w.update(io, doc) else try w.add(io, doc);
 }
 
+test "documents of no value, or of empty ones, fill a segment too" {
+    const sparse = [_]Schema.Field{
+        .{ .name = "grade", .kind = .numeric, .value = .unsigned, .arity = .optional },
+        .{ .name = "labels", .kind = .keyword, .arity = .many },
+    };
+    const empty: segment.write.Value = .{ .keyword = "" };
+    for ([_]segment.write.Value{ .{ .many = &.{} }, .{ .many = &.{ empty, empty } } }) |labels| {
+        var tmp = testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        var w: Writer = try .open(testing.allocator, io, tmp.dir, &sparse, .{ .durability = .none, .buffer_bytes = 64 });
+        defer w.deinit(io);
+        for (0..8) |n| try w.add(io, .{ .id = .{ .integer = n }, .values = &.{ .none, labels } });
+        try testing.expect(w.live.items.len > 0);
+    }
+}
+
 /// Every growth is an allocation of its own, so `fail_index` reaches each.
 const every_growth: testing.FailingAllocator.Config = .{ .resize_fail_index = 0 };
 

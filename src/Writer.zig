@@ -319,9 +319,13 @@ fn passOver(io: Io, err: (AddError || Opened.OpenError || PruneError)) void {
 fn hold(w: *Writer, doc: write.Document) write.AddError!void {
     if (w.building == null) w.building = try .init(w.gpa, w.schema, w.options.id, w.options.term_bytes);
     _ = try w.building.?.add(doc);
-    for (doc.values) |*value| for (value.each()) |v| {
-        w.building_bytes += if (v.bytes()) |bytes| bytes.len else 8;
-    };
+    for (doc.values) |*value| {
+        const values = value.each();
+        // Where a document may have none or several, their count and their
+        // places are held beside them.
+        if (value.* == .none or value.* == .many) w.building_bytes += 8 * (values.len + 1);
+        for (values) |v| w.building_bytes += if (v.bytes()) |bytes| bytes.len else 8;
+    }
     w.building_bytes += switch (doc.id) {
         .integer => 0,
         .text => |text| text.len,
