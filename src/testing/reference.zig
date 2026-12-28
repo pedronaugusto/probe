@@ -197,6 +197,21 @@ pub const Snapshot = struct {
                 .keyword => |k| return if (std.mem.startsWith(u8, k, t.bytes)) 1 else null,
                 .numeric, .stored => unreachable,
             },
+            .fuzzy => |z| {
+                var least: ?u32 = null;
+                switch (d.values[z.field]) {
+                    .text => |tokens| for (tokens) |tk| {
+                        const n = try editsBetween(gpa, tk.term, z.bytes);
+                        if (n <= z.edits) least = @min(least orelse n, n);
+                    },
+                    .keyword => |k| {
+                        const n = try editsBetween(gpa, k, z.bytes);
+                        if (n <= z.edits) least = n;
+                    },
+                    .numeric, .stored => unreachable,
+                }
+                return if (least) |n| 1 / @as(f32, @floatFromInt(1 + n)) else null;
+            },
             .regex => |x| {
                 const terms = try s.matched(x);
                 switch (d.values[x.field]) {
@@ -333,6 +348,35 @@ pub const Snapshot = struct {
         unreachable;
     }
 };
+
+/// The fewest edits that make one of two words the other, a letter added,
+/// dropped, changed or swapped with the next and none edited twice: the whole
+/// table, a letter each code point of well-formed bytes.
+pub fn editsBetween(gpa: Allocator, a: []const u8, b: []const u8) Allocator.Error!u32 {
+    const x = try lettersOf(gpa, a);
+    defer gpa.free(x);
+    const y = try lettersOf(gpa, b);
+    defer gpa.free(y);
+    const wide = y.len + 1;
+    const table = try gpa.alloc(u32, (x.len + 1) * wide);
+    defer gpa.free(table);
+    for (0..x.len + 1) |i| for (0..wide) |j| {
+        table[i * wide + j] = if (i == 0) @intCast(j) else if (j == 0) @intCast(i) else least: {
+            const changed = table[(i - 1) * wide + j - 1] + @intFromBool(x[i - 1] != y[j - 1]);
+            const one = @min(table[(i - 1) * wide + j], table[i * wide + j - 1]) + 1;
+            const swapped = if (i > 1 and j > 1 and x[i - 1] == y[j - 2] and x[i - 2] == y[j - 1]) table[(i - 2) * wide + j - 2] + 1 else one;
+            break :least @min(changed, one, swapped);
+        };
+    };
+    return table[table.len - 1];
+}
+
+fn lettersOf(gpa: Allocator, word: []const u8) Allocator.Error![]u21 {
+    const out = try gpa.alloc(u21, std.unicode.utf8CountCodepoints(word) catch unreachable); // unreachable: a model's words are well-formed
+    var it = std.unicode.Utf8View.initUnchecked(word).iterator();
+    for (out) |*letter| letter.* = it.nextCodepoint().?;
+    return out;
+}
 
 /// The terms of a phrase that are whole.
 fn known(p: Tree.Phrase) []const []const u8 {

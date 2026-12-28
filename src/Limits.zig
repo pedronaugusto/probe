@@ -18,10 +18,15 @@ id_bytes: u32 = 4096,
 /// under. An index records it and is opened with the same
 /// (`error.SchemaMismatch` otherwise).
 term_bytes: u16 = 255,
-/// The most terms of a segment a prefix or a regex expands to, and the
+/// The most terms of a segment a prefix, a fuzzy term or a regex expands to, and the
 /// most the last words of a query's phrases do together
 /// (`error.TooManyTerms` past it).
 expansions: u32 = 1024,
+/// The most steps a search's fuzzy terms take through the segments'
+/// dictionaries together, each one byte of a term compared
+/// (`error.TooManyTerms` past it): how many a word needs grows with its edits
+/// and with the dictionary, not with its length.
+fuzzy_steps: u32 = 16 * 1024 * 1024,
 /// The most clauses a query holds (`error.TooManyClauses`), each term of a
 /// phrase one.
 clauses: u32 = 1024,

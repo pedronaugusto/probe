@@ -16,6 +16,9 @@
 //!   by the idfs of the terms before it.
 //! - `prefix`: the documents holding a term that starts with its bytes,
 //!   scored 1.
+//! - `fuzzy`: the documents holding a term within `edits` of its bytes, an
+//!   edit a letter added, dropped, changed or swapped with the next
+//!   (`fuzzy.zig`), scored `1 / (1 + edits)` by the nearest.
 //! - `regex`: the documents holding a term its pattern matches whole, scored
 //!   1; the pattern folded as a text field folds its terms (`pattern.zig`).
 //! - `range`: the documents whose column value lies in its bounds, both
@@ -46,6 +49,7 @@ pub const Node = union(enum) {
     term: Term,
     phrase: Phrase,
     prefix: Term,
+    fuzzy: Fuzzy,
     regex: Regex,
     range: Range,
     /// The field's place in the schema.
@@ -62,6 +66,13 @@ pub const Node = union(enum) {
 pub const Term = struct {
     field: u32,
     bytes: []const u8,
+};
+
+/// The terms within `edits`, two at most, of a term's bytes.
+pub const Fuzzy = struct {
+    field: u32,
+    bytes: []const u8,
+    edits: u2,
 };
 
 /// A regex term query: `pattern` as `pattern.prepare` made it, read
@@ -138,6 +149,9 @@ fn checkAt(node: *const Node, schema: []const Schema.Field, limits: Limits, held
     switch (node.*) {
         .term, .prefix => |t| {
             if (!(try fieldOf(schema, t.field)).hasTerms()) return error.Invalid;
+        },
+        .fuzzy => |z| {
+            if (!(try fieldOf(schema, z.field)).hasTerms() or z.edits > 2) return error.Invalid;
         },
         .phrase => |p| {
             const f = try fieldOf(schema, p.field);

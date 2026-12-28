@@ -12,6 +12,9 @@
 //!   checked through their positions (`phrase.zig`).
 //! - A phrase whose last word is a prefix expands it as a prefix, and reads
 //!   those terms only at the documents that hold the words before it.
+//! - A fuzzy term walks each segment's dictionary by the rows of its edit
+//!   table (`fuzzy.zig`), at most `Limits.fuzzy_steps` steps in all, and
+//!   makes a set of the documents of each distance.
 //! - A prefix expands through each segment's dictionary, at most
 //!   `Limits.expansions` terms in a segment (`error.TooManyTerms` past
 //!   them, before any is read), into the set of their documents.
@@ -42,6 +45,7 @@ const std = @import("std");
 const aegis = @import("aegis");
 const Tree = @import("Tree.zig");
 const phrase = @import("phrase.zig");
+const fuzzy = @import("fuzzy.zig");
 const wand = @import("wand.zig");
 const bm25 = @import("../bm25.zig");
 const Schema = @import("../Schema.zig");
@@ -443,6 +447,8 @@ const Run = struct {
     /// The terms the last words of the query's phrases expanded to in the
     /// segment. Each is read by an iterator of its own, all held at once.
     tails: usize = 0,
+    /// The steps fuzzy terms took through every segment's terms so far.
+    fuzzy_steps: u32 = 0,
 
     fn init(arena: Allocator, io: Io, snapshot: *const Reader, root: *const Node, limits: Limits) Error!Run {
         const stats: Stats = try .of(arena, snapshot);
@@ -537,6 +543,7 @@ const Plan = union(enum) {
     /// The terms that start with `term`, or `term` alone when it is a longer
     /// prefix `cut` to the longest term.
     prefix: struct { term: Tree.Term, cut: bool },
+    fuzzy: struct { field: u32, word: fuzzy.Word },
     regex: struct { field: u32, compiled: *Compiled },
     range: Tree.Range,
     has: u32,
@@ -580,6 +587,7 @@ fn planOf(arena: Allocator, io: Io, snapshot: *const Reader, stats: *const Stats
             const held = heldAs(snapshot, t.field, t.bytes);
             return .{ .prefix = .{ .term = .{ .field = t.field, .bytes = held }, .cut = held.len < t.bytes.len } };
         },
+        .fuzzy => |z| .{ .fuzzy = .{ .field = z.field, .word = try .of(arena, heldAs(snapshot, z.field, z.bytes), z.edits) } },
         .regex => |x| .{ .regex = .{ .field = x.field, .compiled = try Compiled.of(arena, x) } },
         .range => |r| .{ .range = r },
         .has => |place| if (schema[place].keepsPresence()) .{ .has = place } else .all,
@@ -1017,6 +1025,7 @@ fn compileNode(r: *Run, seg: *const segment.read.Segment, plan: *const Plan) Err
         },
         .phrase => |p| try phraseOf(r, seg, p.phrase, p.weight, p.cut),
         .prefix => |p| try prefixOf(r, seg, p.term, p.cut),
+        .fuzzy => |z| try fuzzyOf(r, seg, z.field, z.word),
         .regex => |x| try regexOf(r, seg, x.field, x.compiled),
         .range => |range| {
             const it = try arena.create(Range);
@@ -1182,6 +1191,76 @@ fn setOf(r: *Run, seg: *const segment.read.Segment, addresses: []const segment.t
     }
     return .{ .kind = .{ .set = set } };
 }
+
+/// The documents of every term of the field at `field_place` in `seg` within
+/// `word`'s edits, each scored by its nearest: a set for each distance, less
+/// the documents of the nearer ones, so that a sum of them counts one.
+fn fuzzyOf(r: *Run, seg: *const segment.read.Segment, field_place: u32, word: fuzzy.Word) Error!Iter {
+    const arena = r.segment_arena.allocator();
+    const field = try seg.dictionary.field(field_place) orelse return .{ .kind = .none };
+    const key = try arena.alloc(u8, r.term_bytes);
+    const frames = try arena.alloc(fst.Fst.Frame, key.len + 1);
+    var near: Near = .{ .run = r, .word = word, .rows = try arena.alloc(fuzzy.Row, key.len + 1) };
+    near.rows[0] = word.start();
+    var found: [fuzzy.most_edits + 1]std.ArrayList(segment.terms.Address) = @splat(.empty);
+    var terms: usize = 0;
+    var walk = try field.keys.walk("", key, frames);
+    while (walk.nextWith(&near) catch |err| return switch (err) {
+        error.Canceled => error.Canceled,
+        error.TooManyTerms => error.TooManyTerms,
+        else => error.Corrupt,
+    }) |entry| {
+        const distance = word.distance(&near.rows[entry.key.len]) orelse continue;
+        if (terms == r.limits.expansions) return error.TooManyTerms;
+        terms += 1;
+        try found[distance].append(arena, try field.address(entry.value));
+    }
+    var sets: std.ArrayList(Iter) = .empty;
+    var nearer: std.ArrayList(*const Set) = .empty;
+    for (&found, 0..) |*addresses, distance| {
+        const it = try setOf(r, seg, addresses.items);
+        const set = switch (it.kind) {
+            .set => |set| set,
+            else => continue,
+        };
+        for (nearer.items) |other| for (set.words, other.words) |*own, taken| {
+            set.count -= @popCount(own.* & taken);
+            own.* &= ~taken;
+        };
+        try nearer.append(arena, set);
+        if (distance == 0) {
+            try sets.append(arena, it);
+            continue;
+        }
+        const boosted = try arena.create(Boost);
+        boosted.* = .{ .child = it, .by = 1 / @as(f32, @floatFromInt(1 + distance)) };
+        try sets.append(arena, .{ .kind = .{ .boost = boosted } });
+    }
+    return switch (sets.items.len) {
+        0 => .{ .kind = .none },
+        1 => sets.items[0],
+        else => .{ .kind = .{ .@"or" = sets.items } },
+    };
+}
+
+/// A walk of a segment's terms by a fuzzy term's rows.
+const Near = struct {
+    run: *Run,
+    word: fuzzy.Word,
+    /// The row after each byte of the path, the empty path's first.
+    rows: []fuzzy.Row,
+
+    pub const Error = error{TooManyTerms} || Io.Cancelable;
+
+    /// Whether a term near enough may lie below `key`.
+    pub fn descend(n: *Near, key: []const u8) Near.Error!bool {
+        try n.run.walked();
+        if (n.run.fuzzy_steps == n.run.limits.fuzzy_steps) return error.TooManyTerms;
+        n.run.fuzzy_steps += 1;
+        n.rows[key.len] = n.word.step(&n.rows[key.len - 1], key[key.len - 1]);
+        return n.word.reaches(&n.rows[key.len]);
+    }
+};
 
 /// A regex term query's pattern compiled once for a search, with the stores
 /// its walks and searches use, kept where they are while it runs.

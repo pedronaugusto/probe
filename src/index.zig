@@ -71,8 +71,9 @@ pub const DeleteError = error{ TooManyTerms, Corrupt, Canceled, ReadFailed, OutO
 pub const CommitError = InnerWriter.CommitError;
 pub const MergeError = InnerWriter.MergeError;
 pub const QueryParseError = query.parse.Error;
-/// What a search can fail with. `TooManyTerms`: a prefix or a regular expression
-/// matches more than `Limits.expansions` terms of a segment. `StaleHit`: the
+/// What a search can fail with. `TooManyTerms`: a prefix, a fuzzy term or a
+/// regular expression matches more than `Limits.expansions` terms of a segment, or
+/// the fuzzy terms take more than `Limits.fuzzy_steps` through them. `StaleHit`: the
 /// cursor in `SearchOptions.after` is of another snapshot.
 pub const SearchError = error{ TooManyTerms, StaleHit, Canceled, ReadFailed, Corrupt, OutOfMemory };
 /// What reading a hit's stored fields can fail with. `StaleHit`: the hit is of
@@ -618,7 +619,7 @@ pub fn Index(comptime Doc: type) type {
                 /// are; nothing when it analyzes to nothing.
                 pub fn term(b: *Builder, comptime field: Field, text: []const u8) QueryParseError!Clause {
                     comptime hasTerms(field);
-                    return b.clauseOf(try query.parse.wordClause(&b.arena, fields, b.limits, placeOf(field), text, false));
+                    return b.clauseOf(try query.parse.wordClause(&b.arena, fields, b.limits, placeOf(field), text, .whole));
                 }
 
                 pub fn phrase(b: *Builder, comptime field: Field, text: []const u8, slop: u32) QueryParseError!Clause {
@@ -637,7 +638,19 @@ pub fn Index(comptime Doc: type) type {
 
                 pub fn prefix(b: *Builder, comptime field: Field, text: []const u8) QueryParseError!Clause {
                     comptime hasTerms(field);
-                    return b.clauseOf(try query.parse.wordClause(&b.arena, fields, b.limits, placeOf(field), text, true));
+                    return b.clauseOf(try query.parse.wordClause(&b.arena, fields, b.limits, placeOf(field), text, .prefix));
+                }
+
+                /// The documents holding a term within `edits` of `text`, one
+                /// word: a letter added, dropped, changed or swapped with the
+                /// next. Null allows none up to two letters, one up to five,
+                /// and two past them; more than two is `error.Invalid`. The
+                /// nearest term scores a document `1 / (1 + edits)`. A search
+                /// is held to `Limits.fuzzy_steps`.
+                pub fn fuzzy(b: *Builder, comptime field: Field, text: []const u8, edits: ?u2) QueryParseError!Clause {
+                    comptime hasTerms(field);
+                    if (edits) |n| if (n > query.fuzzy.most_edits) return error.Invalid;
+                    return b.clauseOf(try query.parse.wordClause(&b.arena, fields, b.limits, placeOf(field), text, .{ .fuzzy = edits }));
                 }
 
                 /// The documents holding a term of `field` that `pattern`

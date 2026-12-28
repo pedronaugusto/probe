@@ -159,8 +159,8 @@ postings while the query runs, so the phrases of a query share one `Limits.expan
 **Fuzzy terms.** A fuzzy term matches the terms within 1 or 2 edits of it, an edit being a code point
 added, dropped, changed or swapped with the next. The walk of the dictionary keeps a row of the edit table
 for each byte of its path, five cells wide at most, and leaves a branch once its row has no cell within the
-edits. The rows a search works out are counted against `Limits.fuzzy_steps` and its terms against
-`Limits.expansions`; past either the search is `TooManyTerms`. A term scores `1 / (1 + edits)`: how rare a
+edits. The rows a search works out, over all its segments, are counted against `Limits.fuzzy_steps` and a
+segment's terms against `Limits.expansions`; past either the search is `TooManyTerms`. A term scores `1 / (1 + edits)`: how rare a
 misspelling is says nothing about how good a match it is.
 
 **Documents that have a value** in a field are its bitmap, or all of them where a field has one always.

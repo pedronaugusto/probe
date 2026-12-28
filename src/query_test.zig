@@ -119,6 +119,18 @@ fn termOf(s: *shakedown.Source) []const u8 {
     return terms[gen.intRange(s, usize, 0, terms.len - 1)];
 }
 
+/// `word` with a letter changed, two swapped, the last dropped, or as it is.
+fn misspelt(word: []u8, s: *shakedown.Source) []const u8 {
+    const at = gen.intRange(s, usize, 0, word.len - 1);
+    switch (gen.intRange(s, u8, 0, 3)) {
+        0 => word[at] = 'z',
+        1 => if (at > 0) std.mem.swap(u8, &word[at], &word[at - 1]),
+        2 => return word[0 .. word.len - 1],
+        else => {},
+    }
+    return word;
+}
+
 fn queryOf(arena: std.mem.Allocator, s: *shakedown.Source, depth: u8) !Node {
     const leaf = depth == 0 or gen.intRange(s, u8, 0, 2) != 0;
     if (leaf) return switch (gen.intRange(s, u8, 0, 9)) {
@@ -139,7 +151,9 @@ fn queryOf(arena: std.mem.Allocator, s: *shakedown.Source, depth: u8) !Node {
             if (prefix) ts[len - 1] = ts[len - 1][0 .. gen.intRange(s, usize, 0, 2) % (ts[len - 1].len + 1)];
             break :p .{ .phrase = .{ .field = body, .terms = ts, .positions = ps, .slop = gen.intRange(s, u32, 0, 3), .prefix = prefix } };
         },
-        6 => switch (gen.intRange(s, u8, 0, 3)) {
+        6 => switch (gen.intRange(s, u8, 0, 5)) {
+            4 => .{ .fuzzy = .{ .field = body, .bytes = misspelt(try arena.dupe(u8, termOf(s)), s), .edits = gen.intRange(s, u2, 0, 2) } },
+            5 => .{ .fuzzy = .{ .field = tag, .bytes = tags[gen.intRange(s, usize, 0, tags.len - 1)], .edits = gen.intRange(s, u2, 0, 2) } },
             0 => p: {
                 const t = termOf(s);
                 break :p .{ .prefix = .{ .field = body, .bytes = t[0..gen.intRange(s, usize, 0, @min(t.len, 2))] } };
@@ -469,6 +483,39 @@ test "a phrase whose last word is a prefix takes any word that starts with it th
     try expect.failure(error.TooManyTerms, exec.count(gpa, io, &r, &.{ .@"or" = &.{ root, root } }, .{ .expansions = 7 }));
 }
 
+test "a fuzzy term scores by its nearest term, and is held to its steps and its terms" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var w: Writer = try .open(gpa, io, tmp.dir, &schema, .{ .durability = .none });
+    defer w.deinit(io);
+    // Of "merge": two edits, none, one twice, one, three.
+    const texts = [_][]const u8{ "merit", "verger merge", "merg marge", "emrge", "mirror" };
+    for (texts, 0..) |t, d| try add(&w, .{ .id = d, .body = t, .title = "", .tag = "a", .n = 0 }, d, false);
+    _ = try w.commit(io);
+    var r = try Reader.open(gpa, io, tmp.dir, &schema, .{});
+    defer r.deinit();
+    const root: Node = .{ .fuzzy = .{ .field = body, .bytes = "merge", .edits = 2 } };
+    const hits = try exec.search(gpa, io, &r, &root, .{});
+    defer gpa.free(hits);
+    try expect.equal(@as(usize, 4), hits.len);
+    for (hits, [_]u32{ 1, 2, 3, 0 }, [_]f32{ 1, 0.5, 0.5, 1.0 / 3.0 }) |h, doc, score| {
+        try expect.equal(doc, h.doc);
+        try expect.equal(score, h.score);
+    }
+    // merit, verger, merge, merg, marge, emrge.
+    try expect.equal(@as(u64, 4), try exec.count(gpa, io, &r, &root, .{ .expansions = 6 }));
+    try expect.failure(error.TooManyTerms, exec.count(gpa, io, &r, &root, .{ .expansions = 5 }));
+    // The steps are a search's, not a word's: a count that holds for one is
+    // too few for two.
+    var steps: u32 = 1;
+    while (steps < 200) : (steps += 1) {
+        if (exec.count(gpa, io, &r, &root, .{ .fuzzy_steps = steps })) |_| break else |err| try expect.equal(error.TooManyTerms, err);
+    }
+    try expect.failure(error.TooManyTerms, exec.count(gpa, io, &r, &.{ .@"or" = &.{ root, root } }, .{ .fuzzy_steps = 2 * steps - 1 }));
+    try expect.equal(@as(u64, 4), try exec.count(gpa, io, &r, &.{ .@"or" = &.{ root, root } }, .{ .fuzzy_steps = 2 * steps }));
+}
+
 test "a search canceled as it walks a segment's terms for a pattern stops there" {
     const gpa = testing.allocator;
     var tmp = testing.tmpDir(.{ .iterate = true });
@@ -508,6 +555,8 @@ test "a query outside its schema or limits is refused" {
     try expect.failure(error.Invalid, Tree.check(&.{ .phrase = .{ .field = title, .terms = &.{"a"}, .positions = &.{0} } }, &schema, limits));
     try expect.failure(error.Invalid, Tree.check(&.{ .phrase = .{ .field = body, .terms = &.{ "a", "b" }, .positions = &.{ 1, 1 } } }, &schema, limits));
     try expect.failure(error.Invalid, Tree.check(&.{ .phrase = .{ .field = body, .terms = &.{"a"}, .positions = &.{0}, .prefix = true } }, &schema, limits));
+    try expect.failure(error.Invalid, Tree.check(&.{ .fuzzy = .{ .field = body, .bytes = "a", .edits = 3 } }, &schema, limits));
+    try expect.failure(error.Invalid, Tree.check(&.{ .fuzzy = .{ .field = n_field, .bytes = "a", .edits = 1 } }, &schema, limits));
     try expect.failure(error.Invalid, Tree.check(&.{ .range = .{ .field = tag, .min = 0, .max = 1 } }, &schema, limits));
     try expect.failure(error.Invalid, Tree.check(&.{ .boost = .{ .node = &ok, .by = std.math.nan(f32) } }, &schema, limits));
     try expect.failure(error.TooManyClauses, Tree.check(&.{ .@"or" = &.{ ok, ok, ok } }, &schema, limits));

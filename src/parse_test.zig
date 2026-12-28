@@ -49,6 +49,7 @@ fn equal(a: *const Node, b: *const Node) bool {
     return switch (a.*) {
         .term => |t| t.field == b.term.field and std.mem.eql(u8, t.bytes, b.term.bytes),
         .prefix => |t| t.field == b.prefix.field and std.mem.eql(u8, t.bytes, b.prefix.bytes),
+        .fuzzy => |z| z.field == b.fuzzy.field and z.edits == b.fuzzy.edits and std.mem.eql(u8, z.bytes, b.fuzzy.bytes),
         .regex => |x| x.field == b.regex.field and x.fold == b.regex.fold and std.mem.eql(u8, x.pattern, b.regex.pattern),
         .phrase => |p| p.field == b.phrase.field and p.slop == b.phrase.slop and p.prefix == b.phrase.prefix and std.mem.eql(u32, p.positions, b.phrase.positions) and p.terms.len == b.phrase.terms.len and for (p.terms, b.phrase.terms) |x, y| {
             if (!std.mem.eql(u8, x, y)) break false;
@@ -78,6 +79,10 @@ fn expectReads(text: []const u8, want: Node) !void {
 
 fn term(field: u32, bytes: []const u8) Node {
     return .{ .term = .{ .field = field, .bytes = bytes } };
+}
+
+fn fuzzy(field: u32, bytes: []const u8, edits: u2) Node {
+    return .{ .fuzzy = .{ .field = field, .bytes = bytes, .edits = edits } };
 }
 
 /// A word in the default fields, the text ones. Built at compile time, so its clauses are static
@@ -110,6 +115,19 @@ test "each form of the language reads as its tree" {
     try expectReads("body:\"Seg \"*", term(body, "seg"));
     try expectReads("level:\"two wo\"*", .{ .prefix = .{ .field = level, .bytes = "two wo" } });
     try expectReads("body:\"!!\"*", .none);
+    // Within edits: by the word's length, or as said.
+    try expectReads("body:Merge~1", fuzzy(body, "merge", 1));
+    try expectReads("body:Merge~2^2", .{ .boost = .{ .node = &fuzzy(body, "merge", 2), .by = 2 } });
+    try expectReads("(level:ab~0)", fuzzy(level, "ab", 0));
+    for ([_][]const u8{ "ab", "\u{e9}\u{e9}", "abc", "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}", "abcdef" }, [_]u2{ 0, 0, 1, 1, 2 }) |word, edits| {
+        var buffer: [32]u8 = undefined;
+        try expectReads(try std.mem.print(&buffer, "level:{s}~", .{word}), fuzzy(level, word, edits));
+    }
+    try expectReads("body:!~", .none);
+    // Not at a word's end, alone or escaped, it is a byte.
+    try expectReads("level:a~b", term(level, "a~b"));
+    try expectReads("level:~", term(level, "~"));
+    try expectReads("level:a\\~", term(level, "a~"));
     // An identifier is the phrase of its parts, which find it whole.
     try expectReads("body:parseSpan", .{ .phrase = .{ .field = body, .terms = &.{ "parse", "span" }, .positions = &.{ 0, 1 } } });
     // Without positions, all of the parts.
@@ -183,6 +201,9 @@ test "a query that does not read says where and why" {
     try expectFails("nope:alpha", error.Invalid, 0, .unknown_field);
     try expectFails("title:\"a b\"", error.Invalid, 6, .wrong_kind);
     try expectFails("level:[1 TO 2]", error.Invalid, 6, .wrong_kind);
+    try expectFails("level:abc~3", error.Invalid, 10, .bad_number);
+    try expectFails("n:5~1", error.Invalid, 2, .wrong_kind);
+    try expectFails("body:a-b~", error.Invalid, 5, .prefix_words);
     try expectFails("n:abc", error.Invalid, 2, .bad_number);
     try expectFails("n:-1", error.Invalid, 2, .bad_number);
     try expectFails("n:[1 TO 2", error.Invalid, 2, .unclosed_range);
@@ -238,7 +259,8 @@ const vocabulary = [_][]const u8{ "alpha", "beta", "gamma", "x" };
 /// A tree the language prints: terms, phrases, prefixes and ranges in
 /// their fields, joined by `and`, `or`, `not` and boosts, no join of one.
 fn treeOf(arena: std.mem.Allocator, s: *shakedown.Source, depth: u8) !Node {
-    if (depth == 0 or gen.intRange(s, u8, 0, 2) == 0) return switch (gen.intRange(s, u8, 0, 6)) {
+    if (depth == 0 or gen.intRange(s, u8, 0, 2) == 0) return switch (gen.intRange(s, u8, 0, 7)) {
+        7 => fuzzy(([_]u32{ body, level })[gen.intRange(s, usize, 0, 1)], vocabulary[gen.intRange(s, usize, 0, vocabulary.len - 1)], gen.intRange(s, u2, 0, 2)),
         0 => term(([_]u32{ body, title })[gen.intRange(s, usize, 0, 1)], vocabulary[gen.intRange(s, usize, 0, vocabulary.len - 1)]),
         1 => term(level, ([_][]const u8{ "ERR", "a:b", "x y", "q*" })[gen.intRange(s, usize, 0, 3)]),
         2 => p: {
@@ -286,6 +308,7 @@ fn print(out: *std.Io.Writer, node: *const Node) !void {
             }
         },
         .prefix => |t| try out.print("{s}:{s}*", .{ schema[t.field].name, t.bytes }),
+        .fuzzy => |z| try out.print("{s}:{s}~{d}", .{ schema[z.field].name, z.bytes, z.edits }),
         .regex => |x| {
             try out.print("{s}:/", .{schema[x.field].name});
             for (x.pattern) |c| {

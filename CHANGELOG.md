@@ -17,11 +17,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Index(Doc).Writer.deleteMatching` deletes every document a query matches and says how many, and `Index(Doc).Writer.deleteAll` deletes them all. `DeleteError` is what the first can fail with.
 - A phrase whose last word is a prefix, for a search as a person types: `"segment mer"*`, or `Index(Doc).Query.Builder.phrasePrefix`. It scores by the words before the last. The last words of a query's phrases expand to `Limits.expansions` terms of a segment together, and `error.TooManyTerms` past it.
 - An analysis of the caller's own for a text field, `.analysis = probe.analysis.Chain(.{ ... })`: a tokenizer and the stages after it, each a type. `probe.analysis` has the tokenizers `Words` and `Whitespace` and the stages `Casefold`, `Accents`, `Identifiers`, `Stop`, `Synonyms`, `Ngrams` and `EdgeNgrams`. The index records the parts' names, and opened with others it is `error.SchemaMismatch`, which tells both. A token that a caller's part gives out of order or out of the text is `error.BadToken`, and its document is not added.
+- Fuzzy terms: `word~1` and `word~2` find the terms within one and two edits of a word (a letter added, dropped, changed or swapped with the next), and `word~` as many as suit its length; in code, `Index(Doc).Query.Builder.fuzzy`. The nearest term scores a document `1 / (1 + edits)`. `Limits.fuzzy_steps` bounds a search's walks of the dictionaries for them, and `error.TooManyTerms` is past it or `Limits.expansions`.
 - `Schema.ValueKind`, `Schema.Bounds`, `Schema.fromColumn` and `Schema.Field.hasTerms`.
 
 ### Changed
 
 - `field:*` on a text field was a prefix of nothing, and matched nothing; on a numeric field it was `QueryProblem.wrong_kind`. On a keyword field it expanded every term, and was `error.TooManyTerms` past `Limits.expansions`.
+- A `~` that ends a word, or a digit after one, makes it fuzzy and was part of the word: written `\~`, it still is.
 - `"..."*` was the phrase and, beside it, every document: the phrase alone.
 
 ### Breaking

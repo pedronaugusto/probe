@@ -127,8 +127,8 @@ a type with a `map` or an `Over` (`Chain` says how). An index records the names 
 not opened with others.
 
 A query is read from the query language (`Query.parse`) or built in code (`Query.Builder`):
-terms, phrases with slop, prefixes, regex terms, numeric ranges, and, or, not and boosts.
-`"segment mer"*` is a phrase whose last word is still being typed. A
+terms, phrases with slop, prefixes, fuzzy terms, regex terms, numeric ranges, and, or, not and boosts.
+`"segment mer"*` is a phrase whose last word is still being typed, and `segmnet~` finds `segment`. A
 search ranks by BM25 with block-max WAND or sorts by a numeric field, and pages by cursor.
 [The design](docs/design.md) says how it is built and what is left out.
 
@@ -139,8 +139,8 @@ declaration (`.bm25 = .{ .k1 = 1.2, .b = 0.75 }` by default). These are read whe
 scored and never stored, so changing them changes scores and nothing else. The statistics
 are those of the whole snapshot, and as in Lucene a deleted document counts in them until a
 merge drops it, so a score can move after a merge although no document changed. Prefixes,
-regex terms, numeric ranges and a match of every document score a constant 1, and a phrase
-scores by how many times it occurs, a looser occurrence counting less. A score is an `f32`
+regex terms, numeric ranges and a match of every document score a constant 1, a fuzzy
+term a half when one edit away and a third when two, and a phrase scores by how many times it occurs, a looser occurrence counting less. A score is an `f32`
 computed in a fixed order from statistics rounded the same way on every target, so the same
 query on the same snapshot ranks the same hits with the same scores everywhere; equal scores
 are ordered by the hit's place in the snapshot.

@@ -22,6 +22,11 @@
 //!   inside the quotes, a blank as well, is finished, and no prefix.
 //! - `word*` is a prefix: on a text field one word, folded as the field's
 //!   analysis folds; on a keyword field the bytes as they are.
+//! - `word~1` and `word~2` are the terms within one and two edits of a word,
+//!   an edit a letter added, dropped, changed or swapped with the next;
+//!   `word~` allows none up to two letters, one up to five, and two past
+//!   them. The word is folded as a prefix is. A `~` before a word's end, or
+//!   alone, is a byte of it.
 //! - `/pattern/` is a regex term query (Lucene's): the documents holding a
 //!   term the pattern matches whole, in spectra's syntax (Rust regex's).
 //!   On a text field the pattern's literals fold as the field folds its
@@ -52,6 +57,7 @@ const aegis = @import("aegis");
 const Tree = @import("Tree.zig");
 const Schema = @import("../Schema.zig");
 const Limits = @import("../Limits.zig");
+const fuzzy = @import("fuzzy.zig");
 const Pipeline = @import("../analysis/Pipeline.zig");
 const words = @import("../analysis/words.zig");
 const Analyzer = @import("../Analyzer.zig");
@@ -81,7 +87,7 @@ pub const Problem = enum {
     /// A number, or a `true` or `false`, that does not read, or does not
     /// fit the field.
     bad_number,
-    /// A prefix of more than one word on a text field.
+    /// A prefix or a fuzzy term of more than one word on a text field.
     prefix_words,
     /// The field's analysis, the caller's own, gave a token out of order or
     /// out of the text.
@@ -342,7 +348,7 @@ const Parser = struct {
         const w = try p.word(p.scope == null);
         if (p.scope == null and p.at < p.text.len and p.text[p.at] == ':') {
             // A field, then its value.
-            if (w.prefix or w.escaped) return p.fail(start, .unknown_field, error.Invalid);
+            if (w.form != .whole or w.escaped) return p.fail(start, .unknown_field, error.Invalid);
             const place = p.placeOf(w.bytes) orelse return p.fail(start, .unknown_field, error.Invalid);
             p.at += 1;
             if (p.at == p.text.len) return p.fail(p.at, .unexpected, error.Invalid);
@@ -393,15 +399,15 @@ const Parser = struct {
         return i == p.text.len or std.ascii.isWhitespace(p.text[i]) or p.text[i] == ')' or p.text[i] == '^';
     }
 
-    const Word = struct { bytes: []const u8, prefix: bool, escaped: bool };
+    const Word = struct { bytes: []const u8, form: Form = .whole, escaped: bool = false };
 
     /// A word, its escapes taken: up to a space, a group's end, a quote, a
     /// boost, or when `field` may follow a colon. A last unescaped `*`
-    /// makes it a prefix.
+    /// makes it a prefix, and a last `~`, a digit after it or none, fuzzy.
     fn word(p: *Parser, field: bool) Error!Word {
         var out: std.ArrayList(u8) = .empty;
         var escaped = false;
-        var prefix = false;
+        var form: Form = .whole;
         const start = p.at;
         while (p.at < p.text.len) {
             const c = p.text[p.at];
@@ -415,14 +421,32 @@ const Parser = struct {
             }
             if (c == '*' and p.endsWord(p.at + 1)) {
                 p.at += 1;
-                prefix = true;
+                form = .prefix;
                 break;
             }
+            if (c == '~' and p.at > start) if (try p.edits()) |allowed| {
+                form = .{ .fuzzy = allowed.edits };
+                break;
+            };
             try out.append(p.arena, c);
             p.at += 1;
         }
         if (p.at == start) return p.fail(p.at, .unexpected, error.Invalid);
-        return .{ .bytes = out.items, .prefix = prefix, .escaped = escaped };
+        return .{ .bytes = out.items, .form = form, .escaped = escaped };
+    }
+
+    /// The edits the `~` at the cursor allows, null for as many as suit the
+    /// word, passed over; or null when it does not end the word.
+    fn edits(p: *Parser) Error!?struct { edits: ?u2 } {
+        const start = p.at + 1;
+        var end = start;
+        while (end < p.text.len and std.ascii.isDigit(p.text[end])) end += 1;
+        if (!p.endsWord(end)) return null;
+        p.at = end;
+        if (end == start) return .{ .edits = null };
+        const n = std.fmt.parseInt(u2, p.text[start..end], 10) catch fuzzy.most_edits + 1;
+        if (n > fuzzy.most_edits) return p.fail(start, .bad_number, error.Invalid);
+        return .{ .edits = n };
     }
 
     /// A word with no field: in any default field.
@@ -446,27 +470,34 @@ const Parser = struct {
         const f = p.schema[place];
         switch (f.kind) {
             .numeric => {
-                if (w.prefix) return p.fail(at, .wrong_kind, error.Invalid);
+                if (w.form != .whole) return p.fail(at, .wrong_kind, error.Invalid);
                 const one = try p.number(place, w.bytes, at);
                 return try p.node(.{ .range = .{ .field = place, .min = one.min, .max = one.max } });
             },
             .stored => return p.fail(at, .wrong_kind, error.Invalid),
             .keyword => {
                 const t: Tree.Term = .{ .field = place, .bytes = w.bytes };
-                return try p.node(if (w.prefix) .{ .prefix = t } else .{ .term = t });
+                return try p.node(formed(t, w.form));
             },
             .text => {
-                if (w.prefix) {
-                    return switch (Pipeline.piece(f.analysis, w.bytes, p.term)) {
-                        // Every term starts with nothing.
-                        .none => null,
-                        .several => p.fail(at, .prefix_words, error.Invalid),
-                        .term => |term| try p.node(.{ .prefix = .{ .field = place, .bytes = try p.arena.dupe(u8, term) } }),
-                    };
-                }
+                if (w.form != .whole) return switch (Pipeline.piece(f.analysis, w.bytes, p.term)) {
+                    // Every term starts with nothing.
+                    .none => null,
+                    .several => p.fail(at, .prefix_words, error.Invalid),
+                    .term => |term| try p.node(formed(.{ .field = place, .bytes = try p.arena.dupe(u8, term) }, w.form)),
+                };
                 return p.analyzed(place, w.bytes, at, if (f.positions) .{} else null);
             },
         }
+    }
+
+    /// The clause of one term, sought as `form` says.
+    fn formed(t: Tree.Term, form: Form) Node {
+        return switch (form) {
+            .whole => .{ .term = t },
+            .prefix => .{ .prefix = t },
+            .fuzzy => |allowed| .{ .fuzzy = .{ .field = t.field, .bytes = t.bytes, .edits = allowed orelse fuzzy.editsFor(t.bytes) } },
+        };
     }
 
     /// How a phrase is read: its slop, and whether its last word is a prefix.
@@ -559,7 +590,7 @@ const Parser = struct {
             p.at += 1;
             as.prefix = true;
         }
-        const w: Word = .{ .bytes = out.items, .prefix = false, .escaped = false };
+        const w: Word = .{ .bytes = out.items };
         if (scope) |place| return p.phraseOf(place, w.bytes, as, open);
         return p.anyDefault(w, open, as);
     }
@@ -689,14 +720,18 @@ const Parser = struct {
     }
 };
 
+/// How a word is sought: as it is, as what a term starts with, or within some
+/// edits, null for as many as suit its length.
+pub const Form = union(enum) { whole, prefix, fuzzy: ?u2 };
+
 /// What `parse` builds for a word in the field at `place`, on `arena`: a
-/// term, a phrase of its parts or all of them, a prefix when `prefix`, a
+/// term, a phrase of its parts or all of them, a prefix or a fuzzy term, a
 /// keyword's bytes, a numeric field's one value; null when it analyzes to
 /// nothing. The query builders build words with it. Nothing of `text` is
 /// kept, here and in the two below.
-pub fn wordClause(arena: *std.heap.ArenaAllocator, schema: []const Schema.Field, limits: Limits, place: u32, text: []const u8, prefix: bool) Error!?Node {
+pub fn wordClause(arena: *std.heap.ArenaAllocator, schema: []const Schema.Field, limits: Limits, place: u32, text: []const u8, form: Form) Error!?Node {
     var p = try builder(arena, schema, limits, text);
-    return p.valueIn(place, .{ .bytes = p.text, .prefix = prefix, .escaped = false }, 0);
+    return p.valueIn(place, .{ .bytes = p.text, .form = form }, 0);
 }
 
 /// What `parse` builds for `/pattern/` in the field at `place`.
