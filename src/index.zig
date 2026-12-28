@@ -579,22 +579,59 @@ pub fn Index(comptime Doc: type) type {
                 /// The fields a word with no field searches; every text
                 /// field when null.
                 fields: ?[]const Field = null,
+                /// What each of those fields weighs in the score of such a
+                /// word: a title's more than a body's. One not said weighs 1;
+                /// one that is not among the fields is `error.Invalid`.
+                weights: []const Weight = &.{},
+                /// Whether every one of the clauses side by side must match,
+                /// any, or some number of them.
+                words: query.parse.Words = .all,
+                /// Whether a word found in several of the fields scores
+                /// their sum or the best of them.
+                across: query.parse.Across = .sum,
+                /// Whether what does not read is taken for words, for a text
+                /// that a person types into a box: only `limits` refuse one
+                /// then.
+                lenient: bool = false,
                 limits: Limits = .{},
                 /// Told where and why the query does not read.
                 diagnostics: ?*query.parse.Diagnostics = null,
             };
 
+            /// A field searched by words with no field of their own, and what
+            /// its score is multiplied by, finite and not below 0.
+            pub const Weight = struct { field: Field, by: f32 };
+
             /// `text` read as a query of the language. Nothing of `text` is
             /// kept: the query holds its own copy of each term.
             pub fn parse(gpa: Allocator, text: []const u8, options: ParseOptions) QueryParseError!Query {
-                var names: [fields.len][]const u8 = undefined;
-                const named: ?[]const []const u8 = if (options.fields) |list| n: {
-                    if (list.len > names.len) return error.Invalid;
-                    for (list, names[0..list.len]) |f, *name| name.* = @tagName(f);
-                    break :n names[0..list.len];
-                } else null;
-                return .{ .tree = try query.parse.parse(gpa, fields, .init(text), .{ .fields = named, .limits = options.limits, .diagnostics = options.diagnostics }) };
+                var named: Named = .{};
+                return .{ .tree = try query.parse.parse(gpa, fields, .init(text), try named.of(options)) };
             }
+
+            /// `ParseOptions` with its fields by name.
+            const Named = struct {
+                fields: [fields.len][]const u8 = undefined,
+                weights: [fields.len]query.parse.Weight = undefined,
+
+                fn of(n: *Named, options: ParseOptions) error{Invalid}!query.parse.Options {
+                    if (options.weights.len > fields.len) return error.Invalid;
+                    for (options.weights, n.weights[0..options.weights.len]) |w, *o| o.* = .{ .field = @tagName(w.field), .by = w.by };
+                    if (options.fields) |list| {
+                        if (list.len > fields.len) return error.Invalid;
+                        for (list, n.fields[0..list.len]) |f, *name| name.* = @tagName(f);
+                    }
+                    return .{
+                        .fields = if (options.fields) |list| n.fields[0..list.len] else null,
+                        .weights = n.weights[0..options.weights.len],
+                        .words = options.words,
+                        .across = options.across,
+                        .lenient = options.lenient,
+                        .limits = options.limits,
+                        .diagnostics = options.diagnostics,
+                    };
+                }
+            };
 
             pub fn deinit(q: *Query) void {
                 q.tree.deinit();
@@ -725,6 +762,27 @@ pub fn Index(comptime Doc: type) type {
 
                 pub fn @"or"(b: *Builder, clauses: []const Clause) Allocator.Error!Clause {
                     return .{ .node = .{ .@"or" = try b.nodes(clauses) } };
+                }
+
+                /// The documents that `n` of `clauses` match, or more; `n` is
+                /// 1 or more, and more than there are clauses match nothing.
+                /// Scored by the sum of those that match, as `or` is.
+                pub fn atLeast(b: *Builder, n: u32, clauses: []const Clause) Allocator.Error!Clause {
+                    return .{ .node = .{ .at_least = .{ .clauses = try b.nodes(clauses), .n = n } } };
+                }
+
+                /// The documents any of `clauses` matches, scored by the
+                /// highest of them, and `tie` times each other, from 0 to 1.
+                pub fn best(b: *Builder, clauses: []const Clause, tie: f32) Allocator.Error!Clause {
+                    return .{ .node = .{ .best = .{ .clauses = try b.nodes(clauses), .tie = tie } } };
+                }
+
+                /// What `Query.parse` reads `text` as: what a person typed as
+                /// a clause beside the program's own. `options.limits` holds
+                /// it alone, and the builder's the whole.
+                pub fn parsed(b: *Builder, text: []const u8, options: ParseOptions) QueryParseError!Clause {
+                    var named: Named = .{};
+                    return .{ .node = try query.parse.textClause(&b.arena, fields, .init(text), try named.of(options)) };
                 }
 
                 pub fn not(b: *Builder, clause: Clause) Allocator.Error!Clause {

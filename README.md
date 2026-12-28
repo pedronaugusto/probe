@@ -133,6 +133,12 @@ search ranks by BM25 with block-max WAND, or sorts by any of the score, numeric 
 declared with `.column = true`, and pages by cursor:
 `.sort = &.{ .{ .field = .{ .by = .level } }, .score }`. `Builder.adjust` raises a score by a
 field's value, a date near today or a count of readers.
+
+For a search box, `.{ .lenient = true, .words = .any }` reads whatever is typed: what is no clause
+is words, and only the limits refuse it. `.weights` makes a title count for more than a body, and
+`Builder.parsed` puts the text beside clauses of the program's own, such as whose documents may be
+seen.
+
 `query.snippets(arena, .message, stored.message, .{})` gives the piece of a hit's text where the
 query matches, and the matches' places in it: the text is as it was stored, so escape it for what
 you put it into.

@@ -42,6 +42,23 @@
 //! - `*` alone (or `*:*`) matches every document; `^2.5` after a clause boosts it.
 //! - `\` takes the next byte as it is, so `\:`, `\*` and `\"` are plain.
 //!
+//! How a text is read is the program's to say, and nothing in the text
+//! changes it (`Options`):
+//!
+//! - `words`: whether clauses side by side must all match, any of them, or
+//!   some number. Under the last two `AND` binds its two sides alone, and
+//!   what `-` or `NOT` excludes is excluded whatever the others do.
+//! - `across`: whether a word sought in several default fields scores their
+//!   sum or the best of them; `weights`: what each of the fields weighs.
+//! - `lenient`: what does not read as a clause is read as words. A run of
+//!   bytes up to a blank, a quote or a `)` that is no clause is the words in
+//!   it, `http://a.example` or `10:30`; a quote or a group left open ends
+//!   with the text; an operator with nothing beside it, an empty group and a
+//!   `)` that closes nothing are passed over; a pattern ends where a word
+//!   does, so `/usr/bin` is words. A phrase asked of a field without
+//!   positions is all of its words. Only the limits refuse such a text.
+//!   Each run read again counts against `Limits.clauses`.
+//!
 //! The text is `input.Untrusted`. What does not read is `error.Invalid`,
 //! a query past `Limits.clauses` (its nodes, a phrase as many as its terms)
 //! `error.TooManyClauses`, one whose patterns together pass
@@ -111,9 +128,37 @@ pub const Options = struct {
     /// The fields a word with no field searches, by name; every text field
     /// when null.
     fields: ?[]const []const u8 = null,
+    /// What each of those fields weighs, 1 where it is not said.
+    weights: []const Weight = &.{},
+    words: Words = .all,
+    across: Across = .sum,
+    /// Whether what does not read is taken for words.
+    lenient: bool = false,
     limits: Limits = .{},
     /// Told where and why the query does not read.
     diagnostics: ?*Diagnostics = null,
+};
+
+/// What a default field's score is multiplied by, finite and not below 0.
+pub const Weight = struct { field: []const u8, by: f32 };
+
+/// How clauses side by side are joined.
+pub const Words = union(enum) {
+    /// Every one must match.
+    all,
+    /// One must; the more do, the higher the score.
+    any,
+    /// This many must, or every one where there are fewer.
+    at_least: u32,
+};
+
+/// How a word scores that is sought in several default fields.
+pub const Across = union(enum) {
+    /// By the sum of the fields it is in.
+    sum,
+    /// By the field it scores highest in, and `tie` times each other, from 0
+    /// to 1: a word in a title and in a body is one word found.
+    best: struct { tie: f32 = 0 },
 };
 
 /// The tree of `text`, a query of `schema`, its nodes and terms on an arena
@@ -131,34 +176,44 @@ const Context = struct {
 fn read(c: Context, text: []const u8) Error!Tree {
     var tree: Tree = .{ .arena = .init(c.gpa), .root = .none };
     errdefer tree.arena.deinit();
-    const arena = tree.arena.allocator();
+    tree.root = try readInto(tree.arena.allocator(), c, text);
+    return tree;
+}
+
+fn readInto(arena: Allocator, c: Context, text: []const u8) Error!Node {
+    const o = c.options;
     var p: Parser = .{
         .arena = arena,
         .gpa = c.gpa,
         .schema = c.schema,
-        .limits = c.options.limits,
-        .diagnostics = c.options.diagnostics,
+        .limits = o.limits,
+        .diagnostics = o.diagnostics,
+        .words = o.words,
+        .across = o.across,
+        .lenient = o.lenient,
         .text = text,
         .term = undefined,
         .iterator = undefined,
         .defaults = undefined,
     };
     try p.makeRoom();
-    p.defaults = try p.defaultsOf(c.options.fields);
-    p.skipSpace();
-    if (p.at < text.len) {
-        tree.root = try p.orExpr() orelse .none;
-        p.skipSpace();
-        if (p.at < text.len) return p.fail(p.at, .unexpected, error.Invalid);
+    p.defaults = try p.defaultsOf(o.fields, o.weights);
+    switch (o.across) {
+        .sum => {},
+        .best => |b| if (!(b.tie >= 0 and b.tie <= 1)) return p.fail(0, .bad_number, error.Invalid),
     }
-    Tree.check(&tree.root, c.schema, c.options.limits) catch |err| return switch (err) {
+    const root: Node = try p.whole() orelse .none;
+    Tree.check(&root, c.schema, o.limits) catch |err| return switch (err) {
         error.TooManyClauses => p.fail(0, .too_many_clauses, error.TooManyClauses),
         error.TooManyPatterns => p.fail(0, .too_many_patterns, error.TooManyPatterns),
         error.TooDeep => p.fail(0, .too_deep, error.TooDeep),
         error.Invalid => aegis.assert.never("the parser builds only trees of its schema"),
     };
-    return tree;
+    return root;
 }
+
+/// A field a word with no field searches, and what it weighs.
+const Default = struct { place: u32, by: f32 = 1 };
 
 const Parser = struct {
     arena: Allocator,
@@ -167,6 +222,9 @@ const Parser = struct {
     schema: []const Schema.Field,
     limits: Limits,
     diagnostics: ?*Diagnostics,
+    words: Words = .all,
+    across: Across = .sum,
+    lenient: bool = false,
     text: []const u8,
     at: usize = 0,
     /// Where analysis writes a term, and what one of the caller's own runs
@@ -174,14 +232,19 @@ const Parser = struct {
     term: []u8,
     iterator: Analyzer.Memory,
     /// The places a word with no field searches.
-    defaults: []const u32,
+    defaults: []const Default,
     /// The field a group is scoped to, if any.
     scope: ?u32 = null,
     clauses: u32 = 0,
     pattern_bytes: u64 = 0,
     depth: u32 = 0,
+    /// Why the last clause that did not read did not.
+    problem: Problem = .unexpected,
+    /// The clauses read again as words.
+    again: u32 = 0,
 
     fn fail(p: *Parser, offset: usize, problem: Problem, err: Error) Error {
+        p.problem = problem;
         if (p.diagnostics) |d| d.* = .{ .offset = offset, .problem = problem };
         return err;
     }
@@ -193,16 +256,24 @@ const Parser = struct {
         p.term = try p.arena.alloc(u8, @max(words.foldBytes(p.text.len), if (own > 0) Analyzer.token_bytes else 0));
     }
 
-    fn defaultsOf(p: *Parser, names: ?[]const []const u8) Error![]const u32 {
-        var out: std.ArrayList(u32) = .empty;
+    fn defaultsOf(p: *Parser, names: ?[]const []const u8, weights: []const Weight) Error![]const Default {
+        var out: std.ArrayList(Default) = .empty;
         if (names) |list| {
             for (list) |name| {
                 const place = p.placeOf(name) orelse return p.fail(0, .unknown_field, error.Invalid);
                 if (!p.schema[place].hasTerms()) return p.fail(0, .wrong_kind, error.Invalid);
-                try out.append(p.arena, place);
+                try out.append(p.arena, .{ .place = place });
             }
         } else for (p.schema, 0..) |f, place| {
-            if (f.kind == .text) try out.append(p.arena, @intCast(place));
+            if (f.kind == .text) try out.append(p.arena, .{ .place = @intCast(place) });
+        }
+        for (weights) |w| {
+            const place = p.placeOf(w.field) orelse return p.fail(0, .unknown_field, error.Invalid);
+            if (!std.math.isFinite(w.by) or w.by < 0) return p.fail(0, .bad_number, error.Invalid);
+            const d = for (out.items) |*d| {
+                if (d.place == place) break d;
+            } else return p.fail(0, .wrong_kind, error.Invalid);
+            d.by = w.by;
         }
         return out.items;
     }
@@ -241,6 +312,22 @@ const Parser = struct {
         if (p.depth > p.limits.depth) return p.fail(p.at, .too_deep, error.TooDeep);
     }
 
+    /// The whole text's clause; null when none is left.
+    fn whole(p: *Parser) Error!?Node {
+        var parts: std.ArrayList(Node) = .empty;
+        while (true) {
+            p.skipSpace();
+            if (p.at == p.text.len) break;
+            if (try p.orExpr()) |n| try parts.append(p.arena, n);
+            p.skipSpace();
+            if (p.at == p.text.len) break;
+            // A `)` that closes nothing.
+            if (!p.lenient) return p.fail(p.at, .unexpected, error.Invalid);
+            p.at += 1;
+        }
+        return p.beside(parts.items);
+    }
+
     fn orExpr(p: *Parser) Error!?Node {
         var children: std.ArrayList(Node) = .empty;
         if (try p.andExpr()) |n| try children.append(p.arena, n);
@@ -249,30 +336,68 @@ const Parser = struct {
             if (!p.keyword("OR")) break;
             p.at += 2;
             p.skipSpace();
-            if (p.at == p.text.len or p.text[p.at] == ')' or p.keyword("OR")) return p.fail(p.at, .unexpected, error.Invalid);
+            if (!p.lenient and (p.ended() or p.keyword("OR"))) return p.fail(p.at, .unexpected, error.Invalid);
             if (try p.andExpr()) |n| try children.append(p.arena, n);
         }
         return try p.joined(.@"or", children.items);
     }
 
+    /// Whether the text ends at the cursor, or a group does.
+    fn ended(p: *const Parser) bool {
+        return p.at == p.text.len or p.text[p.at] == ')';
+    }
+
     fn andExpr(p: *Parser) Error!?Node {
         var children: std.ArrayList(Node) = .empty;
+        // The clauses `AND` joins, which it joins to all where all must match.
+        var run: std.ArrayList(Node) = .empty;
         var any = false;
+        var binds = false;
         while (true) {
             p.skipSpace();
-            if (p.at == p.text.len or p.text[p.at] == ')' or p.keyword("OR")) break;
+            if (p.ended() or p.keyword("OR")) break;
             if (p.keyword("AND")) {
-                if (!any) return p.fail(p.at, .unexpected, error.Invalid);
+                if (!any and !p.lenient) return p.fail(p.at, .unexpected, error.Invalid);
                 p.at += 3;
                 p.skipSpace();
-                if (p.at == p.text.len or p.text[p.at] == ')' or p.keyword("OR") or p.keyword("AND")) return p.fail(p.at, .unexpected, error.Invalid);
+                if (!p.lenient and (p.ended() or p.keyword("OR") or p.keyword("AND"))) return p.fail(p.at, .unexpected, error.Invalid);
+                binds = true;
                 continue;
             }
             any = true;
-            if (try p.unary()) |n| try children.append(p.arena, n);
+            if (!binds and p.words != .all) {
+                if (try p.joined(.@"and", run.items)) |n| try children.append(p.arena, n);
+                run = .empty;
+            }
+            binds = false;
+            if (try p.unary()) |n| try run.append(p.arena, n);
         }
-        if (!any) return p.fail(p.at, .unexpected, error.Invalid);
-        return try p.joined(.@"and", children.items);
+        if (!any and !p.lenient) return p.fail(p.at, .unexpected, error.Invalid);
+        if (try p.joined(.@"and", run.items)) |n| try children.append(p.arena, n);
+        return p.beside(children.items);
+    }
+
+    /// Clauses side by side joined as `words` says. Those that exclude are
+    /// not among the ones that may match.
+    fn beside(p: *Parser, children: []const Node) Error!?Node {
+        const least: u32 = switch (p.words) {
+            .all => return p.joined(.@"and", children),
+            .any => 1,
+            .at_least => |n| n,
+        };
+        if (children.len <= 1) return p.joined(.@"or", children);
+        var all: std.ArrayList(Node) = .empty;
+        var wanted: std.ArrayList(Node) = .empty;
+        for (children) |c| if (c != .not) try wanted.append(p.arena, c);
+        if (try p.atLeast(least, wanted.items)) |n| try all.append(p.arena, n);
+        for (children) |c| if (c == .not) try all.append(p.arena, c);
+        return p.joined(.@"and", all.items);
+    }
+
+    fn atLeast(p: *Parser, n: u32, clauses: []const Node) Error!?Node {
+        if (n >= clauses.len) return p.joined(.@"and", clauses);
+        if (n <= 1) return p.joined(.@"or", clauses);
+        return try p.node(.{ .at_least = .{ .clauses = clauses, .n = n } });
     }
 
     /// `children` joined by `tag`: null for none, the one for one.
@@ -284,14 +409,50 @@ const Parser = struct {
         };
     }
 
+    /// One clause, what excludes it before it and its boost after; null when
+    /// it leaves none. Read leniently, one that does not read is words.
     fn unary(p: *Parser) Error!?Node {
+        if (!p.lenient) return p.strict();
+        if (p.ended()) return null;
+        const start = p.at;
+        const clauses = p.clauses;
+        const told = if (p.diagnostics) |d| d.* else undefined;
+        return p.strict() catch |err| {
+            // The analysis that broke would read the words as well.
+            if (err != error.Invalid or p.problem == .bad_token) return err;
+            if (p.diagnostics) |d| d.* = told;
+            p.clauses = clauses;
+            p.again += 1;
+            if (p.again > p.limits.clauses) return p.fail(start, .too_many_clauses, error.TooManyClauses);
+            p.at = start;
+            return p.plain();
+        };
+    }
+
+    /// The bytes at the cursor up to a blank, a quote or a `)`, one at least,
+    /// as words.
+    fn plain(p: *Parser) Error!?Node {
+        const start = p.at;
+        p.at += 1;
+        while (p.at < p.text.len and !std.ascii.isWhitespace(p.text[p.at]) and p.text[p.at] != '"' and p.text[p.at] != ')') p.at += 1;
+        const w: Word = .{ .bytes = try p.arena.dupe(u8, p.text[start..p.at]) };
+        return if (p.worded(p.scope)) |place| p.valueIn(place, w, start) else p.anyDefault(w, start, null);
+    }
+
+    /// The field at `scope`, if words are sought in it.
+    fn worded(p: *const Parser, scope: ?u32) ?u32 {
+        const place = scope orelse return null;
+        return if (p.schema[place].hasTerms()) place else null;
+    }
+
+    fn strict(p: *Parser) Error!?Node {
         const negated = if (p.at + 1 < p.text.len and p.text[p.at] == '-' and !std.ascii.isWhitespace(p.text[p.at + 1])) w: {
             p.at += 1;
             break :w true;
         } else if (p.keyword("NOT")) w: {
             p.at += 3;
             p.skipSpace();
-            if (p.at == p.text.len or p.text[p.at] == ')') return p.fail(p.at, .unexpected, error.Invalid);
+            if (!p.lenient and p.ended()) return p.fail(p.at, .unexpected, error.Invalid);
             break :w true;
         } else false;
         if (negated) {
@@ -319,9 +480,13 @@ const Parser = struct {
         p.at += 1;
         const start = p.at;
         while (p.at < p.text.len and (std.ascii.isDigit(p.text[p.at]) or p.text[p.at] == '.')) p.at += 1;
-        const by = std.fmt.parseFloat(f32, p.text[start..p.at]) catch return p.fail(start, .bad_number, error.Invalid);
-        if (!std.math.isFinite(by)) return p.fail(start, .bad_number, error.Invalid);
-        return by;
+        if (std.fmt.parseFloat(f32, p.text[start..p.at])) |by| {
+            if (std.math.isFinite(by)) return by;
+        } else |_| {} // Refused below, as one that is not finite is.
+        if (!p.lenient) return p.fail(start, .bad_number, error.Invalid);
+        // The clause stands without it, and what follows is words.
+        p.at = start - 1;
+        return null;
     }
 
     fn primary(p: *Parser) Error!?Node {
@@ -385,11 +550,14 @@ const Parser = struct {
         p.at += 1;
         defer p.depth -= 1;
         p.skipSpace();
-        if (p.at < p.text.len and p.text[p.at] == ')') return p.fail(p.at, .unexpected, error.Invalid);
-        if (p.at == p.text.len) return p.fail(open, .unclosed_group, error.Invalid);
+        if (!p.lenient) {
+            if (p.at == p.text.len) return p.fail(open, .unclosed_group, error.Invalid);
+            if (p.text[p.at] == ')') return p.fail(p.at, .unexpected, error.Invalid);
+        }
         const n = try p.orExpr();
         p.skipSpace();
-        if (p.at == p.text.len or p.text[p.at] != ')') return p.fail(open, .unclosed_group, error.Invalid);
+        if (p.at == p.text.len) return if (p.lenient) n else p.fail(open, .unclosed_group, error.Invalid);
+        // An expression ends at the text's end or at a `)`.
         p.at += 1;
         return n;
     }
@@ -413,7 +581,12 @@ const Parser = struct {
             const c = p.text[p.at];
             if (std.ascii.isWhitespace(c) or c == '(' or c == ')' or c == '"' or c == '^' or (field and c == ':')) break;
             if (c == '\\') {
-                if (p.at + 1 == p.text.len) return p.fail(p.at, .unexpected, error.Invalid);
+                if (p.at + 1 == p.text.len) {
+                    if (!p.lenient) return p.fail(p.at, .unexpected, error.Invalid);
+                    try out.append(p.arena, c);
+                    p.at += 1;
+                    break;
+                }
                 try out.append(p.arena, p.text[p.at + 1]);
                 p.at += 2;
                 escaped = true;
@@ -451,18 +624,43 @@ const Parser = struct {
 
     /// A word with no field: in any default field.
     fn anyDefault(p: *Parser, w: Word, at: usize, phrase: ?As) Error!?Node {
+        // A phrase searches the default fields that can hold one; where none
+        // can, and that is no error, each has its words.
+        const holds = for (p.defaults) |d| {
+            if (p.holdsPhrase(d.place)) break true;
+        } else false;
+        if (phrase != null and !holds and !p.lenient and p.defaults.len > 0) return p.fail(at, .wrong_kind, error.Invalid);
         var children: std.ArrayList(Node) = .empty;
-        var took: usize = 0;
-        for (p.defaults) |place| {
-            const f = p.schema[place];
-            // A phrase searches the default fields that can hold one.
-            if (phrase != null and f.kind == .text and !f.positions) continue;
-            took += 1;
-            const n = if (phrase) |as| try p.phraseOf(place, w.bytes, as, at) else try p.valueIn(place, w, at);
-            if (n) |one| try children.append(p.arena, one);
+        for (p.defaults) |d| {
+            if (phrase != null and holds and !p.holdsPhrase(d.place)) continue;
+            const n = if (phrase) |as| try p.phraseOf(d.place, w.bytes, as, at) else try p.valueIn(d.place, w, at);
+            if (n) |one| try children.append(p.arena, try p.weighed(one, d.by));
         }
-        if (phrase != null and took == 0 and p.defaults.len > 0) return p.fail(at, .wrong_kind, error.Invalid);
-        return p.joined(.@"or", children.items);
+        return p.acrossFields(children.items);
+    }
+
+    /// Whether a quoted phrase is one in the field at `place`: a keyword's
+    /// is its bytes.
+    fn holdsPhrase(p: *const Parser, place: u32) bool {
+        const f = p.schema[place];
+        return f.kind != .text or f.positions;
+    }
+
+    fn weighed(p: *Parser, n: Node, by: f32) Error!Node {
+        if (by == 1) return n;
+        const boxed = try p.arena.create(Node);
+        boxed.* = n;
+        return p.node(.{ .boost = .{ .node = boxed, .by = by } });
+    }
+
+    /// A word's clauses in the default fields, joined as `across` says.
+    fn acrossFields(p: *Parser, children: []const Node) Error!?Node {
+        const tie = switch (p.across) {
+            .sum => return p.joined(.@"or", children),
+            .best => |b| b.tie,
+        };
+        if (children.len <= 1) return p.joined(.@"or", children);
+        return try p.node(.{ .best = .{ .clauses = children, .tie = tie } });
     }
 
     /// A word's clause in the field at `place`.
@@ -562,12 +760,16 @@ const Parser = struct {
 
     /// A quoted phrase and its slop, in the field at `place` or the
     /// default fields.
-    fn phraseIn(p: *Parser, scope: ?u32) Error!?Node {
+    fn phraseIn(p: *Parser, within: ?u32) Error!?Node {
+        const scope = if (p.lenient) p.worded(within) else within;
         const open = p.at;
         p.at += 1;
         var out: std.ArrayList(u8) = .empty;
         while (true) {
-            if (p.at == p.text.len) return p.fail(open, .unclosed_quote, error.Invalid);
+            if (p.at == p.text.len) {
+                if (p.lenient) break;
+                return p.fail(open, .unclosed_quote, error.Invalid);
+            }
             const c = p.text[p.at];
             if (c == '"') break;
             if (c == '\\' and p.at + 1 < p.text.len) {
@@ -578,13 +780,19 @@ const Parser = struct {
             try out.append(p.arena, c);
             p.at += 1;
         }
-        p.at += 1;
+        // Past the quote, if there is one.
+        p.at = @min(p.at + 1, p.text.len);
         var as: As = .{};
         if (p.at < p.text.len and p.text[p.at] == '~') {
             p.at += 1;
             const start = p.at;
             while (p.at < p.text.len and std.ascii.isDigit(p.text[p.at])) p.at += 1;
-            as.slop = std.fmt.parseInt(u32, p.text[start..p.at], 10) catch return p.fail(start, .bad_number, error.Invalid);
+            as.slop = std.fmt.parseInt(u32, p.text[start..p.at], 10) catch slop: {
+                if (!p.lenient) return p.fail(start, .bad_number, error.Invalid);
+                // The phrase stands without it, and what follows is words.
+                p.at = start - 1;
+                break :slop 0;
+            };
         }
         if (p.at < p.text.len and p.text[p.at] == '*' and p.endsWord(p.at + 1)) {
             p.at += 1;
@@ -603,7 +811,7 @@ const Parser = struct {
                 const t: Tree.Term = .{ .field = place, .bytes = text };
                 break :k try p.node(if (as.prefix) .{ .prefix = t } else .{ .term = t });
             },
-            .text => if (!f.positions) p.fail(at, .wrong_kind, error.Invalid) else p.analyzed(place, text, at, as),
+            .text => if (f.positions) p.analyzed(place, text, at, as) else if (p.lenient) p.analyzed(place, text, at, null) else p.fail(at, .wrong_kind, error.Invalid),
         };
     }
 
@@ -628,12 +836,13 @@ const Parser = struct {
             p.at += 1;
         }
         p.at += 1;
+        if (p.lenient and !p.endsWord(p.at)) return p.fail(open, .invalid_pattern, error.Invalid);
         if (scope) |place| return p.patternOf(place, out.items, open);
         var children: std.ArrayList(Node) = .empty;
-        for (p.defaults) |place| {
-            if (try p.patternOf(place, out.items, open)) |n| try children.append(p.arena, n);
+        for (p.defaults) |d| {
+            if (try p.patternOf(d.place, out.items, open)) |n| try children.append(p.arena, try p.weighed(n, d.by));
         }
-        return p.joined(.@"or", children.items);
+        return p.acrossFields(children.items);
     }
 
     /// `pattern`'s regex term query in the field at `place`.
@@ -745,6 +954,18 @@ pub fn patternClause(arena: *std.heap.ArenaAllocator, schema: []const Schema.Fie
 pub fn phraseClause(arena: *std.heap.ArenaAllocator, schema: []const Schema.Field, limits: Limits, place: u32, text: []const u8, slop: u32, prefix: bool) Error!?Node {
     var p = try builder(arena, schema, limits, text);
     return p.phraseOf(place, p.text, .{ .slop = slop, .prefix = prefix }, 0);
+}
+
+/// What `parse` reads `text` as, on `arena`: a clause for a query built in
+/// code.
+pub fn textClause(arena: *std.heap.ArenaAllocator, schema: []const Schema.Field, text: aegis.input.Untrusted([]const u8), options: Options) Error!Node {
+    return text.parse(Into{ .arena = arena.allocator(), .context = .{ .gpa = arena.child_allocator, .schema = schema, .options = options } }, readFor);
+}
+
+const Into = struct { arena: Allocator, context: Context };
+
+fn readFor(into: Into, text: []const u8) Error!Node {
+    return readInto(into.arena, into.context, text);
 }
 
 /// A parser that builds clauses of a copy of `text` on `arena`, as `parse`

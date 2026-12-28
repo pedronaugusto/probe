@@ -175,7 +175,7 @@ a term is that with a query of a term. `deleteAll` reads nothing.
 
 **At least N of** some clauses counts, on each document, those that match, and scores their sum. **Best of**
 takes the highest, and `tie` times the rest; a word sought in a title and a body is then not counted
-twice. The bound of either is the bound a disjunction has.
+twice. A bound on either is made of its clauses' bounds, as a disjunction's is.
 
 **Regex terms.** A `/pattern/` walks each segment's FST with spectra's stepping automaton: a branch whose
 state is dead is passed over, and a term is taken where the state at its end is a match, up to
@@ -242,8 +242,9 @@ own analysis: one term, or when it splits, the phrase of its parts. `field:word`
 The program chooses how a text is read, and the person who typed it cannot: whether clauses side by side
 all match, any or at least N; what each default field weighs, and whether their scores are summed or the
 best is taken; whether the reading is lenient. Read leniently, what is no syntax is words: a run of bytes
-that does not read is taken up to the next blank as a word, an open quote or bracket ends with the text,
-an operator with nothing beside it is passed over. The limits refuse as ever.
+that does not read is taken up to the next blank, quote or `)` as words, an open quote or group ends with
+the text, an operator with nothing beside it is passed over. The limits refuse as ever, and each run read
+again counts against `Limits.clauses`, so a text is read a bounded number of times.
 
 **Snippets** are cut from a text, not from the index: `snippets` analyzes a hit's stored text, or the
 program's own copy, again, marks the tokens the query's leaves match, and chooses the windows with the

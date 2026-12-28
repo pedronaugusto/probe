@@ -161,6 +161,73 @@ test "a query built in code keeps nothing of the texts it was given" {
     }
 }
 
+test "a text a person typed is a clause beside the program's own, read as the program says" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const w = try filled(tmp.dir);
+    defer w.deinit(io);
+    const r = try w.reader();
+    defer r.deinit();
+    const Ask = struct { text: []const u8, options: Index.Query.ParseOptions, want: []const u64 };
+    const asks = [_]Ask{
+        // `ERR` alone of the rest: 2 and 3 hold two of the words, 5 none.
+        .{ .text = "segment merge disk", .options = .{ .words = .{ .at_least = 2 } }, .want = &.{ 2, 3 } },
+        .{ .text = "segment disk", .options = .{ .words = .any }, .want = &.{ 2, 3, 5 } },
+        .{ .text = "segment disk", .options = .{}, .want = &.{} },
+        .{ .text = "disk) \"full", .options = .{ .lenient = true }, .want = &.{5} },
+    };
+    for (asks) |ask| {
+        var b: Index.Query.Builder = .init(testing.allocator);
+        defer b.deinit();
+        var q = try b.build(try b.@"and"(&.{ try b.term(.level, "ERR"), try b.parsed(ask.text, ask.options) }));
+        defer q.deinit();
+        var hits = try r.search(io, &q, .{ .sort = &.{.{ .field = .{ .by = .at } }} });
+        defer hits.deinit();
+        var buffer: [8]u64 = undefined;
+        try expect.equalSlices(u64, ask.want, seqs(hits.hits, &buffer));
+    }
+    // Weighed, a keyword's score is its weight times what it was.
+    var plain = try Index.Query.parse(testing.allocator, "ERR", .{ .fields = &.{.level} });
+    defer plain.deinit();
+    var heavy = try Index.Query.parse(testing.allocator, "ERR", .{ .fields = &.{.level}, .weights = &.{.{ .field = .level, .by = 2 }} });
+    defer heavy.deinit();
+    var once = try r.search(io, &plain, .{});
+    defer once.deinit();
+    var twice = try r.search(io, &heavy, .{});
+    defer twice.deinit();
+    for (once.hits, twice.hits) |a, b| try expect.equal(2 * a.score, b.score);
+}
+
+test "the documents that some of the clauses match, and the best of them" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const w = try filled(tmp.dir);
+    defer w.deinit(io);
+    const r = try w.reader();
+    defer r.deinit();
+    var b: Index.Query.Builder = .init(testing.allocator);
+    defer b.deinit();
+    // Constant scores: 1, 2 and 4, from the least `at` up.
+    const clauses = [_]Index.Query.Clause{
+        b.range(.at, null, 0),
+        try b.boost(b.range(.at, -10, 10), 2),
+        try b.boost(b.range(.at, 0, null), 4),
+    };
+    const some = try b.atLeast(2, &clauses);
+    const best = try b.best(&clauses, 0.5);
+    for ([_]Index.Query.Clause{ some, best }, [_][5]f32{ .{ 0, 3, 7, 6, 0 }, .{ 1, 2.5, 5.5, 5, 4 } }) |clause, want| {
+        var asked: Index.Query.Builder = .init(testing.allocator);
+        defer asked.deinit();
+        var q = try asked.build(try asked.@"or"(&.{ asked.none(), clause }));
+        defer q.deinit();
+        var hits = try r.search(io, &q, .{});
+        defer hits.deinit();
+        var got: [5]f32 = @splat(0);
+        for (hits.hits) |h| got[@intCast(h.id.raw() - 1)] = h.score;
+        try expect.equalSlices(f32, &want, &got);
+    }
+}
+
 test "hits sort by a numeric field and page by cursor, the pages the whole list" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();

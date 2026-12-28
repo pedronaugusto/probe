@@ -36,6 +36,13 @@ pub fn sum(value: f64, n: usize) f64 {
     return value * (1 + @as(f64, @floatFromInt(n + 1)) * unit);
 }
 
+/// The bound of the best of `n` clauses and `tie` times the others, from the
+/// greatest of their bounds and the bounds' sum. The score takes no more
+/// roundings than a sum of them.
+pub fn best(greatest: f64, total: f64, tie: f32, n: usize) f64 {
+    return sum(greatest + @as(f64, tie) * (total - greatest), n);
+}
+
 /// A boost's bound: its child's times `by`, raised past one rounding.
 pub fn boost(child: f64, by: f32) f64 {
     return child * by * (1 + 2 * unit);

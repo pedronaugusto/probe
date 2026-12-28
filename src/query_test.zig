@@ -170,11 +170,17 @@ fn queryOf(arena: std.mem.Allocator, s: *shakedown.Source, depth: u8) !Node {
         8 => .all,
         else => .none,
     };
-    return switch (gen.intRange(s, u8, 0, 4)) {
-        0, 1 => |kind| b: {
+    return switch (gen.intRange(s, u8, 0, 6)) {
+        0, 1, 5, 6 => |kind| b: {
             const children = try arena.alloc(Node, gen.intRange(s, usize, 1, 4));
             for (children) |*c| c.* = try queryOf(arena, s, depth - 1);
-            break :b if (kind == 0) .{ .@"and" = children } else .{ .@"or" = children };
+            break :b switch (kind) {
+                0 => .{ .@"and" = children },
+                1 => .{ .@"or" = children },
+                // One more than there are at times: no document.
+                5 => .{ .at_least = .{ .clauses = children, .n = gen.intRange(s, u32, 1, @intCast(children.len + 1)) } },
+                else => bestOf(children, s),
+            };
         },
         2 => b: {
             const child = try arena.create(Node);
@@ -192,6 +198,10 @@ fn queryOf(arena: std.mem.Allocator, s: *shakedown.Source, depth: u8) !Node {
             break :b .{ .boost = .{ .node = child, .by = ([_]f32{ 0, 0.5, 1.5, 2 })[gen.intRange(s, usize, 0, 3)] } };
         },
     };
+}
+
+fn bestOf(clauses: []const Node, s: *shakedown.Source) Node {
+    return .{ .best = .{ .clauses = clauses, .tie = ([_]f32{ 0, 0.1, 0.7, 1 })[gen.intRange(s, usize, 0, 3)] } };
 }
 
 /// `child` adjusted by `n`, whose values are 0 to 1500.
@@ -368,7 +378,14 @@ var exhaustive_scored: u64 = 0;
 fn disjunctionOf(arena: std.mem.Allocator, s: *shakedown.Source) !Node {
     const children = try arena.alloc(Node, gen.intRange(s, usize, 2, 5));
     for (children) |*c| {
-        c.* = switch (gen.intRange(s, u8, 0, 6)) {
+        c.* = switch (gen.intRange(s, u8, 0, 7)) {
+            // A word in two fields, the better of them.
+            7 => b: {
+                const two = try arena.alloc(Node, 2);
+                const word = termOf(s);
+                for (two, [_]u32{ body, title }) |*one, field| one.* = .{ .term = .{ .field = field, .bytes = word } };
+                break :b bestOf(two, s);
+            },
             0, 1 => .{ .term = .{ .field = body, .bytes = termOf(s) } },
             6 => b: {
                 const child = try arena.create(Node);
@@ -607,6 +624,10 @@ test "a query outside its schema or limits is refused" {
     try expect.failure(error.Invalid, Tree.check(&.{ .fuzzy = .{ .field = n_field, .bytes = "a", .edits = 1 } }, &schema, limits));
     try expect.failure(error.Invalid, Tree.check(&.{ .range = .{ .field = tag, .min = 0, .max = 1 } }, &schema, limits));
     try expect.failure(error.Invalid, Tree.check(&.{ .boost = .{ .node = &ok, .by = std.math.nan(f32) } }, &schema, limits));
+    try expect.failure(error.Invalid, Tree.check(&.{ .at_least = .{ .clauses = &.{ok}, .n = 0 } }, &schema, limits));
+    for ([_]f32{ -0.1, 1.1, std.math.nan(f32) }) |tie| {
+        try expect.failure(error.Invalid, Tree.check(&.{ .best = .{ .clauses = &.{ok}, .tie = tie } }, &schema, limits));
+    }
     const steep: Tree.Adjust = .{ .node = &ok, .field = n_field, .curve = .{ .saturation = 1 }, .weight = 1 };
     try Tree.check(&.{ .adjust = steep }, &schema, limits);
     var wrong: [5]Tree.Adjust = @splat(steep);

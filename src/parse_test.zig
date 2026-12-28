@@ -44,6 +44,12 @@ fn read(text: []const u8, options: parse.Options) parse.Error!Tree {
     return parse.parse(testing.allocator, &schema, .init(text), options);
 }
 
+fn equalAll(a: []const Node, b: []const Node) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |*x, *y| if (!equal(x, y)) return false;
+    return true;
+}
+
 fn equal(a: *const Node, b: *const Node) bool {
     if (std.meta.activeTag(a.*) != std.meta.activeTag(b.*)) return false;
     return switch (a.*) {
@@ -58,11 +64,10 @@ fn equal(a: *const Node, b: *const Node) bool {
         .has => |place| place == b.has,
         .all, .none => true,
         .@"and", .@"or" => |children| {
-            const other = if (a.* == .@"and") b.@"and" else b.@"or";
-            if (children.len != other.len) return false;
-            for (children, other) |*x, *y| if (!equal(x, y)) return false;
-            return true;
+            return equalAll(children, if (a.* == .@"and") b.@"and" else b.@"or");
         },
+        .at_least => |x| x.n == b.at_least.n and equalAll(x.clauses, b.at_least.clauses),
+        .best => |x| x.tie == b.best.tie and equalAll(x.clauses, b.best.clauses),
         .not => |child| equal(child, b.not),
         .boost => |x| x.by == b.boost.by and equal(x.node, b.boost.node),
         // The language has no word for one.
@@ -71,7 +76,11 @@ fn equal(a: *const Node, b: *const Node) bool {
 }
 
 fn expectReads(text: []const u8, want: Node) !void {
-    var t = try read(text, .{});
+    return expectReadsBy(.{}, text, want);
+}
+
+fn expectReadsBy(options: parse.Options, text: []const u8, want: Node) !void {
+    var t = try read(text, options);
     defer t.deinit();
     if (!equal(&t.root, &want)) {
         std.debug.print("{s}: read as {any}\n", .{ text, t.root });
@@ -232,8 +241,112 @@ test "each term of a phrase is a clause of the query" {
     try expect.failure(error.TooManyClauses, Tree.check(&.{ .phrase = .{ .field = body, .terms = &terms, .positions = &positions } }, &schema, limits));
 }
 
+test "clauses side by side match all, any or some number, and what is excluded stays so" {
+    const a = term(body, "a");
+    const b = term(body, "b");
+    const c = term(body, "c");
+    const any: parse.Options = .{ .words = .any, .fields = &.{"body"} };
+    try expectReadsBy(any, "a b", .{ .@"or" = &.{ a, b } });
+    try expectReadsBy(any, "a", a);
+    // `AND` binds its two sides alone.
+    try expectReadsBy(any, "a AND b c", .{ .@"or" = &.{ .{ .@"and" = &.{ a, b } }, c } });
+    try expectReadsBy(any, "a b OR c", .{ .@"or" = &.{ .{ .@"or" = &.{ a, b } }, c } });
+    try expectReadsBy(any, "a -b c", .{ .@"and" = &.{ .{ .@"or" = &.{ a, c } }, .{ .not = &b } } });
+    try expectReadsBy(any, "-a", .{ .not = &a });
+    try expectReadsBy(any, "-a NOT b", .{ .@"and" = &.{ .{ .not = &a }, .{ .not = &b } } });
+    try expectReadsBy(any, "c (a b)", .{ .@"or" = &.{ c, .{ .@"or" = &.{ a, b } } } });
+    const two: parse.Options = .{ .words = .{ .at_least = 2 }, .fields = &.{"body"} };
+    try expectReadsBy(two, "a b c", .{ .at_least = .{ .clauses = &.{ a, b, c }, .n = 2 } });
+    // Every one where there are no more, and a word of nothing is none.
+    try expectReadsBy(two, "a b", .{ .@"and" = &.{ a, b } });
+    try expectReadsBy(two, "a", a);
+    try expectReadsBy(two, "a !! b", .{ .@"and" = &.{ a, b } });
+    try expectReadsBy(two, "a b c -x", .{ .@"and" = &.{ .{ .at_least = .{ .clauses = &.{ a, b, c }, .n = 2 } }, .{ .not = &term(body, "x") } } });
+    for ([_]u32{ 0, 1 }) |n| try expectReadsBy(.{ .words = .{ .at_least = n }, .fields = &.{"body"} }, "a b", .{ .@"or" = &.{ a, b } });
+}
+
+test "a word in the default fields scores by their sum or the best, each field weighed" {
+    const two = [_]Node{ term(body, "a"), term(title, "a") };
+    const weighed = [_]Node{ term(body, "a"), .{ .boost = .{ .node = &two[1], .by = 3 } } };
+    try expectReadsBy(.{ .across = .{ .best = .{ .tie = 0.5 } } }, "a", .{ .best = .{ .clauses = &two, .tie = 0.5 } });
+    try expectReadsBy(.{ .across = .{ .best = .{} } }, "body:a", two[0]);
+    const by: []const parse.Weight = &.{.{ .field = "title", .by = 3 }};
+    try expectReadsBy(.{ .weights = by }, "a", .{ .@"or" = &weighed });
+    try expectReadsBy(.{ .weights = by, .across = .{ .best = .{} } }, "a", .{ .best = .{ .clauses = &weighed, .tie = 0 } });
+    // A word with a field of its own weighs as it is written.
+    try expectReadsBy(.{ .weights = by }, "title:a", two[1]);
+    var d: parse.Diagnostics = .{};
+    for ([_]parse.Weight{ .{ .field = "nope", .by = 1 }, .{ .field = "level", .by = 1 }, .{ .field = "body", .by = -1 }, .{ .field = "body", .by = std.math.nan(f32) } }, [_]parse.Problem{ .unknown_field, .wrong_kind, .bad_number, .bad_number }) |weight, problem| {
+        try expect.failure(error.Invalid, read("a", .{ .weights = &.{weight}, .diagnostics = &d }));
+        try expect.equal(problem, d.problem);
+    }
+    try expect.failure(error.Invalid, read("a", .{ .across = .{ .best = .{ .tie = 2 } }, .diagnostics = &d }));
+    try expect.equal(parse.Problem.bad_number, d.problem);
+}
+
+fn sideBySide(comptime terms: []const []const u8) Node {
+    return comptime node: {
+        var positions: [terms.len]u32 = undefined;
+        for (&positions, 0..) |*p, i| p.* = i;
+        const at = positions;
+        break :node .{ .phrase = .{ .field = body, .terms = terms, .positions = &at } };
+    };
+}
+
+test "read leniently, what is no clause is words, and every clause stays one" {
+    const lenient: parse.Options = .{ .lenient = true, .fields = &.{"body"} };
+    const alpha = term(body, "alpha");
+    const beta = term(body, "beta");
+    const x = term(body, "x");
+    const both: Node = .{ .@"and" = &.{ alpha, beta } };
+    const phrase = comptime sideBySide(&.{ "alpha", "beta" });
+    // Fields that are none, and values a field does not take.
+    try expectReadsBy(lenient, "http://x/y", comptime sideBySide(&.{ "http", "x", "y" }));
+    try expectReadsBy(lenient, "10:30", comptime sideBySide(&.{ "10", "30" }));
+    try expectReadsBy(lenient, "foo:\"alpha beta\" x", .{ .@"and" = &.{ term(body, "foo"), phrase, x } });
+    try expectReadsBy(lenient, "n:abc", comptime sideBySide(&.{ "n", "abc" }));
+    try expectReadsBy(lenient, "n:(5 alpha)", .{ .@"and" = &.{ .{ .range = .{ .field = n_field, .min = 5, .max = 5 } }, alpha } });
+    try expectReadsBy(lenient, "title:\"alpha beta\"", .{ .@"and" = &.{ term(title, "alpha"), term(title, "beta") } });
+    try expectReadsBy(lenient, "level:", term(body, "level"));
+    // What is left open, closes nothing, or stands alone.
+    try expectReadsBy(lenient, "alpha (beta", both);
+    try expectReadsBy(lenient, "alpha) beta", both);
+    try expectReadsBy(lenient, "alpha () beta", both);
+    try expectReadsBy(lenient, "\"alpha beta", phrase);
+    for ([_][]const u8{ "OR alpha", "alpha OR", "AND alpha AND", "alpha NOT", "- alpha", "alpha -)", "(alpha^)", "OR OR alpha OR)" }) |text| try expectReadsBy(lenient, text, alpha);
+    for ([_][]const u8{ "NOT", "-", ")", "((", "\"", ":", "^", "~", "AND OR NOT" }) |text| try expectReadsBy(lenient, text, .none);
+    // A number that does not read is no slop, boost or edits.
+    try expectReadsBy(lenient, "alpha^x", .{ .@"and" = &.{ alpha, x } });
+    try expectReadsBy(lenient, "\"alpha beta\"~x", .{ .@"and" = &.{ phrase, x } });
+    try expectReadsBy(lenient, "alpha~3", comptime sideBySide(&.{ "alpha", "3" }));
+    try expectReadsBy(lenient, "alpha-beta*", phrase);
+    try expectReadsBy(lenient, "alpha\\", alpha);
+    // A path is no pattern, and a pattern still is one.
+    try expectReadsBy(lenient, "/usr/bin", comptime sideBySide(&.{ "usr", "bin" }));
+    try expectReadsBy(lenient, "/alpha(/", alpha);
+    var pattern = try read("/al.*/", lenient);
+    defer pattern.deinit();
+    try testing.expect(pattern.root == .regex);
+    // What reads is read as ever.
+    try expectReadsBy(lenient, "alpha^2 -body:beta", .{ .@"and" = &.{ .{ .boost = .{ .node = &alpha, .by = 2 } }, .{ .not = &beta } } });
+}
+
+test "read leniently, a text is still held to the limits" {
+    var d: parse.Diagnostics = .{};
+    const lenient: parse.Options = .{ .lenient = true, .limits = .{ .clauses = 8, .depth = 4 }, .diagnostics = &d };
+    try expect.failure(error.TooManyClauses, read(": : : : : : : : :", lenient));
+    try expect.equal(parse.Diagnostics{ .offset = 16, .problem = .too_many_clauses }, d);
+    try expect.failure(error.TooDeep, read("((((( a", lenient));
+    // A run read again leaves nothing told of it.
+    d = .{};
+    var read_again = try read("nope:a", lenient);
+    defer read_again.deinit();
+    try expect.equal(parse.Diagnostics{}, d);
+}
+
 /// Any bytes read as a tree of the schema within the limits, or as an
-/// error whose diagnostics lie inside the text.
+/// error whose diagnostics lie inside the text. Read leniently, only a limit
+/// refuses them.
 fn readsAnyBytes(_: void, case: *shakedown.Case) anyerror!void {
     var buffer: [96]u8 = undefined;
     // Bytes of the language's alphabet often, any bytes at times.
@@ -242,13 +355,25 @@ fn readsAnyBytes(_: void, case: *shakedown.Case) anyerror!void {
     for (buffer[0..len]) |*b| b.* = if (gen.intRange(case.source, u8, 0, 7) == 0) gen.int(case.source, u8) else alphabet[gen.intRange(case.source, usize, 0, alphabet.len - 1)];
     const limits: Limits = .{ .clauses = 12, .depth = 5 };
     var d: parse.Diagnostics = .{ .offset = std.math.maxInt(usize) };
-    if (read(buffer[0..len], .{ .limits = limits, .diagnostics = &d })) |t| {
+    const lenient = gen.boolean(case.source);
+    const ways = [_]parse.Words{ .all, .any, .{ .at_least = 2 } };
+    const options: parse.Options = .{
+        .limits = limits,
+        .diagnostics = &d,
+        .lenient = lenient,
+        .words = ways[gen.intRange(case.source, usize, 0, ways.len - 1)],
+        .across = if (gen.boolean(case.source)) .sum else .{ .best = .{} },
+    };
+    if (read(buffer[0..len], options)) |t| {
         var tree = t;
         defer tree.deinit();
         try Tree.check(&tree.root, &schema, limits);
     } else |err| switch (err) {
         error.OutOfMemory => return err,
-        else => try testing.expect(d.offset <= len),
+        else => {
+            try testing.expect(!lenient or err != error.Invalid);
+            try testing.expect(d.offset <= len);
+        },
     }
 }
 
@@ -327,7 +452,7 @@ fn print(out: *std.Io.Writer, node: *const Node) !void {
         .range => |r| try out.print("n:[{d} TO {d}]", .{ r.min, r.max }),
         .has => |place| try out.print("{s}:*", .{schema[place].name}),
         .all => try out.writeAll("*"),
-        .none, .adjust => unreachable, // unreachable: `treeOf` makes neither
+        .none, .adjust, .at_least, .best => unreachable, // unreachable: `treeOf` makes none
         .@"and", .@"or" => |children| {
             try out.writeByte('(');
             for (children, 0..) |*c, i| {

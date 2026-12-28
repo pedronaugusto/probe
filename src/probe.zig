@@ -59,6 +59,14 @@ pub const DocId = ids.DocId;
 /// `[]const u8` where the id field is one.
 pub const Id = ids.Id;
 
+/// How the clauses side by side in a query's text are joined
+/// (`Index(Doc).Query.ParseOptions.words`).
+pub const QueryWords = query.parse.Words;
+
+/// How a word scores that several fields are searched for
+/// (`Index(Doc).Query.ParseOptions.across`).
+pub const QueryAcross = query.parse.Across;
+
 /// The bounds on documents, terms and queries.
 pub const Limits = @import("Limits.zig");
 

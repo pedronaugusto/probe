@@ -31,6 +31,10 @@
 //!   they match, scored as `all`.
 //! - `or`: the documents any child matches; scored by the sum of the
 //!   matching children's.
+//! - `at_least`: the documents that `n` of its children match or more;
+//!   scored by the sum of the matching children's.
+//! - `best`: the documents any child matches; scored by the greatest of the
+//!   matching children's and `tie` times each of the others.
 //! - `not` anywhere else: `all` less what its child matches, scored as
 //!   `all`.
 //! - `boost`: its child's documents, scored by its child's times `by`.
@@ -62,6 +66,8 @@ pub const Node = union(enum) {
     none,
     @"and": []const Node,
     @"or": []const Node,
+    at_least: AtLeast,
+    best: Best,
     not: *const Node,
     boost: Boost,
     adjust: Adjust,
@@ -109,6 +115,18 @@ pub const Range = struct {
     max: u64,
 };
 
+pub const AtLeast = struct {
+    clauses: []const Node,
+    /// At least 1. More than there are clauses match nothing.
+    n: u32,
+};
+
+pub const Best = struct {
+    clauses: []const Node,
+    /// From 0, for the best alone, to 1, for the sum.
+    tie: f32,
+};
+
 pub const Boost = struct {
     node: *const Node,
     /// Finite and not below 0.
@@ -138,7 +156,8 @@ pub const CheckError = error{ Invalid, TooManyClauses, TooManyPatterns, TooDeep 
 /// Whether `node` is a query of `schema` within `limits`: each node of a
 /// field of its kind (a phrase's field keeping positions), a phrase's
 /// positions rising, a boost finite and not below 0, an adjustment a curve
-/// of a numeric field, its clauses (every
+/// of a numeric field, an `at_least` of one at least, a tie from 0 to 1, its
+/// clauses (every
 /// node, a phrase as many as its terms) at most `limits.clauses`, its
 /// patterns' bytes together at most `limits.pattern_bytes` and its depth at
 /// most `limits.depth`.
@@ -187,6 +206,14 @@ fn checkAt(node: *const Node, schema: []const Schema.Field, limits: Limits, held
         .has => |place| if ((try fieldOf(schema, place)).kind == .stored) return error.Invalid,
         .all, .none => {},
         .@"and", .@"or" => |children| for (children) |*c| try checkAt(c, schema, limits, held, depth + 1),
+        .at_least => |a| {
+            if (a.n == 0) return error.Invalid;
+            for (a.clauses) |*c| try checkAt(c, schema, limits, held, depth + 1);
+        },
+        .best => |b| {
+            if (!(b.tie >= 0 and b.tie <= 1)) return error.Invalid;
+            for (b.clauses) |*c| try checkAt(c, schema, limits, held, depth + 1);
+        },
         .not => |child| try checkAt(child, schema, limits, held, depth + 1),
         .boost => |b| {
             if (!std.math.isFinite(b.by) or b.by < 0) return error.Invalid;

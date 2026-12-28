@@ -249,6 +249,24 @@ pub const Snapshot = struct {
                 };
                 return if (any) sum else null;
             },
+            .at_least => |a| {
+                var sum: f32 = 0;
+                var n: usize = 0;
+                for (a.clauses) |*c| if (try s.score(gpa, c, d)) |v| {
+                    sum += v;
+                    n += 1;
+                };
+                return if (n >= a.n) sum else null;
+            },
+            .best => |b| {
+                var most: ?f32 = null;
+                var rest: f32 = 0;
+                for (b.clauses) |*c| if (try s.score(gpa, c, d)) |v| {
+                    rest += @min(v, most orelse 0);
+                    most = @max(v, most orelse 0);
+                };
+                return if (most) |m| m + b.tie * rest else null;
+            },
             .not => |child| return if (try s.score(gpa, child, d) == null) 1 else null,
             .boost => |b| return if (try s.score(gpa, b.node, d)) |v| v * b.by else null,
             // Every document here has one value.
@@ -295,6 +313,24 @@ pub const Snapshot = struct {
                     any = true;
                 };
                 return if (any) sum else null;
+            },
+            .at_least => |a| {
+                var sum: f64 = 0;
+                var n: usize = 0;
+                for (a.clauses) |*c| if (try s.score64(gpa, c, d)) |v| {
+                    sum += v;
+                    n += 1;
+                };
+                return if (n >= a.n) sum else null;
+            },
+            .best => |b| {
+                var most: ?f64 = null;
+                var sum: f64 = 0;
+                for (b.clauses) |*c| if (try s.score64(gpa, c, d)) |v| {
+                    sum += v;
+                    most = @max(v, most orelse 0);
+                };
+                return if (most) |m| m + b.tie * (sum - m) else null;
             },
             .not => |child| return if (try s.score64(gpa, child, d) == null) 1 else null,
             .boost => |b| return if (try s.score64(gpa, b.node, d)) |v| v * b.by else null,

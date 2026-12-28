@@ -31,8 +31,9 @@
 //!   unscored (`wand.zig`; the bounds are never below a score, so the hits
 //!   are the ones every document scored would give).
 //!
-//! Hits are ordered by score, highest first, and equal scores by their
-//! place in the snapshot: segment, then document. Deleted documents are
+//! Hits are ordered by score, highest first, or by the keys asked for
+//! (`order.zig`), and equal ones by their place in the snapshot: segment,
+//! then document. Deleted documents are
 //! matched by the iterators and dropped as they are collected.
 //!
 //! A search checks `io.checkCancel()` every 64 postings blocks it enters,
@@ -533,6 +534,8 @@ const Plan = union(enum) {
     none,
     @"and": []const Plan,
     @"or": []const Plan,
+    at_least: struct { plans: []const Plan, n: u32 },
+    best: struct { plans: []const Plan, tie: f32 },
     not: *const Plan,
     boost: struct { plan: *const Plan, by: f32 },
     adjust: struct { plan: *const Plan, by: Tree.Adjust },
@@ -576,11 +579,10 @@ fn planOf(arena: Allocator, io: Io, snapshot: *const Reader, stats: *const Stats
         .has => |place| if (schema[place].keepsPresence()) .{ .has = place } else .all,
         .all => .all,
         .none => .none,
-        inline .@"and", .@"or" => |children, tag| {
-            const plans = try arena.alloc(Plan, children.len);
-            for (children, plans) |*c, *p| p.* = try planOf(arena, io, snapshot, stats, c);
-            return @unionInit(Plan, @tagName(tag), plans);
-        },
+        .@"and" => |children| .{ .@"and" = try plansOf(arena, io, snapshot, stats, children) },
+        .@"or" => |children| .{ .@"or" = try plansOf(arena, io, snapshot, stats, children) },
+        .at_least => |a| .{ .at_least = .{ .plans = try plansOf(arena, io, snapshot, stats, a.clauses), .n = a.n } },
+        .best => |b| .{ .best = .{ .plans = try plansOf(arena, io, snapshot, stats, b.clauses), .tie = b.tie } },
         .not => |child| {
             const p = try arena.create(Plan);
             p.* = try planOf(arena, io, snapshot, stats, child);
@@ -599,6 +601,12 @@ fn planOf(arena: Allocator, io: Io, snapshot: *const Reader, stats: *const Stats
     };
 }
 
+fn plansOf(arena: Allocator, io: Io, snapshot: *const Reader, stats: *const Stats, nodes: []const Node) Error![]const Plan {
+    const plans = try arena.alloc(Plan, nodes.len);
+    for (nodes, plans) |*n, *p| p.* = try planOf(arena, io, snapshot, stats, n);
+    return plans;
+}
+
 /// A plan's iterator over one segment.
 const Iter = struct {
     /// The document it stands on, `done` past the last, null before the
@@ -615,6 +623,8 @@ const Iter = struct {
         none,
         @"and": *And,
         @"or": []Iter,
+        at_least: *AtLeast,
+        best: *Highest,
         not: *Not,
         boost: *Boost,
         adjust: *Adjust,
@@ -632,11 +642,9 @@ const Iter = struct {
             .all => |docs| if (target < docs) target else done,
             .none => done,
             .@"and" => |a| try a.seek(target),
-            .@"or" => |children| min: {
-                var least: u32 = done;
-                for (children) |*c| least = @min(least, try c.seek(target));
-                break :min least;
-            },
+            .@"or" => |children| try seekAny(children, target),
+            .at_least => |a| try a.seek(target),
+            .best => |b| try seekAny(b.children, target),
             .not => |n| try n.seek(target),
             .boost => |b| try b.child.seek(target),
             .adjust => |a| try a.child.seek(target),
@@ -654,13 +662,9 @@ const Iter = struct {
             // Never stands on a document.
             .none => 0,
             .@"and" => |a| a.score(),
-            .@"or" => |children| sum: {
-                var sum: f32 = 0;
-                for (children) |*c| if (c.doc == it.doc) {
-                    sum += try c.score();
-                };
-                break :sum sum;
-            },
+            .@"or" => |children| sumAt(children, it.doc),
+            .at_least => |a| sumAt(a.children, it.doc),
+            .best => |b| b.score(it.doc),
             .boost => |b| (try b.child.score()) * b.by,
             .adjust => |a| (try a.child.score()) * try a.factorOf(it.doc.?),
         };
@@ -676,6 +680,8 @@ const Iter = struct {
             .none => 0,
             .@"and" => |a| if (a.positive.len == 0) 1 else boundOf(a.positive),
             .@"or" => |children| boundOf(children),
+            .at_least => |a| boundOf(a.children),
+            .best => |b| b.bound(),
             .boost => |b| wand.boost(b.child.bound(), b.by),
             .adjust => |a| wand.boost(a.child.bound(), a.most()),
         };
@@ -709,11 +715,9 @@ const Iter = struct {
             .all => |docs| docs,
             .none => 0,
             .@"and" => |a| if (a.positive.len == 0) a.lead_all else a.positive[a.order[0]].cost(),
-            .@"or" => |children| sum: {
-                var sum: u64 = 0;
-                for (children) |*c| sum += c.cost();
-                break :sum sum;
-            },
+            .@"or" => |children| costOf(children),
+            .at_least => |a| costOf(a.children),
+            .best => |b| costOf(b.children),
             .not => |n| n.docs,
             .boost => |b| b.child.cost(),
             .adjust => |a| a.child.cost(),
@@ -726,6 +730,30 @@ const Block = struct {
     bound: f64,
     last: u32,
 };
+
+/// The first document at or past `target` that any of `children` matches.
+fn seekAny(children: []Iter, target: u32) Error!u32 {
+    var least: u32 = done;
+    for (children) |*c| least = @min(least, try c.seek(target));
+    return least;
+}
+
+/// The sum, in their order, of what those of `children` that stand on `doc`
+/// score it.
+fn sumAt(children: []const Iter, doc: ?u32) Error!f32 {
+    var sum: f32 = 0;
+    for (children) |*c| if (c.doc == doc) {
+        sum += try c.score();
+    };
+    return sum;
+}
+
+/// The most documents any of `children` match.
+fn costOf(children: []const Iter) u64 {
+    var sum: u64 = 0;
+    for (children) |*c| sum += c.cost();
+    return sum;
+}
 
 /// The bound of a sum of `children`, in any order.
 fn boundOf(children: []const Iter) f64 {
@@ -993,6 +1021,56 @@ const And = struct {
     }
 };
 
+/// The documents that `n` of the children match, or more.
+const AtLeast = struct {
+    children: []Iter,
+    n: u32,
+    /// Where the children stand, to be sorted.
+    docs: []u32,
+
+    fn seek(a: *AtLeast, target: u32) Error!u32 {
+        if (a.n > a.children.len) return done;
+        var doc = target;
+        while (true) {
+            for (a.children, a.docs) |*c, *d| d.* = try c.seek(doc);
+            std.sort.insertion(u32, a.docs, {}, std.sort.asc(u32));
+            // Before the nth of them, fewer than n are left to match.
+            const nth = a.docs[a.n - 1];
+            if (nth == doc or nth == done) return nth;
+            doc = nth;
+        }
+    }
+};
+
+/// The documents any child matches, each scored by the child that scores it
+/// most, and `tie` times the others.
+const Highest = struct {
+    children: []Iter,
+    tie: f32,
+
+    fn score(h: *const Highest, doc: ?u32) Error!f32 {
+        var most: f32 = 0;
+        var rest: f32 = 0;
+        for (h.children) |*c| if (c.doc == doc) {
+            const v = try c.score();
+            rest += @min(v, most);
+            most = @max(v, most);
+        };
+        return if (h.tie == 0) most else most + h.tie * rest;
+    }
+
+    fn bound(h: *const Highest) f64 {
+        var most: f64 = 0;
+        var sum: f64 = 0;
+        for (h.children) |*c| {
+            const b = c.bound();
+            sum += b;
+            most = @max(most, b);
+        }
+        return wand.best(most, sum, h.tie, h.children.len);
+    }
+};
+
 /// Every document of a segment its child does not match.
 const Not = struct {
     child: Iter,
@@ -1090,10 +1168,16 @@ fn compileNode(r: *Run, seg: *const segment.read.Segment, plan: *const Plan) Err
             for (a.order, by_cost) |*o, k| o.* = @intCast(k[1]);
             return .{ .kind = .{ .@"and" = a } };
         },
-        .@"or" => |children| {
-            const its = try arena.alloc(Iter, children.len);
-            for (children, its) |*c, *it| it.* = try compileNode(r, seg, c);
-            return .{ .kind = .{ .@"or" = its } };
+        .@"or" => |children| .{ .kind = .{ .@"or" = try compileAll(r, seg, children) } },
+        .at_least => |a| {
+            const it = try arena.create(AtLeast);
+            it.* = .{ .children = try compileAll(r, seg, a.plans), .n = a.n, .docs = try arena.alloc(u32, a.plans.len) };
+            return .{ .kind = .{ .at_least = it } };
+        },
+        .best => |b| {
+            const it = try arena.create(Highest);
+            it.* = .{ .children = try compileAll(r, seg, b.plans), .tie = b.tie };
+            return .{ .kind = .{ .best = it } };
         },
         .not => |child| {
             const n = try arena.create(Not);
@@ -1117,6 +1201,12 @@ fn compileNode(r: *Run, seg: *const segment.read.Segment, plan: *const Plan) Err
             return .{ .kind = .{ .adjust = it } };
         },
     };
+}
+
+fn compileAll(r: *Run, seg: *const segment.read.Segment, plans: []const Plan) Error![]Iter {
+    const its = try r.segment_arena.allocator().alloc(Iter, plans.len);
+    for (plans, its) |*p, *it| it.* = try compileNode(r, seg, p);
+    return its;
 }
 
 /// The documents of `seg` that hold `p`, each scored by `weight`; its last
