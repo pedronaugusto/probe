@@ -1217,7 +1217,7 @@ fn phraseOf(r: *Run, seg: *const segment.read.Segment, p: Tree.Phrase, weight: b
     for (p.terms[0..terms.len], terms) |bytes, *t| {
         if (!try termOf(r, t, seg, p.field, bytes, weight, true)) return .{ .kind = .none };
     }
-    const addresses = if (p.prefix) try prefixAddresses(r, seg, .{ .field = p.field, .bytes = p.terms[terms.len] }, cut) else &.{};
+    const addresses: []const segment.terms.Address = if (p.prefix) try prefixAddresses(r, seg, .{ .field = p.field, .bytes = p.terms[terms.len] }, cut) else &.{};
     if (p.prefix and addresses.len == 0) return .{ .kind = .none };
     r.tails += addresses.len;
     if (r.tails > r.limits.expansions) return error.TooManyTerms;
