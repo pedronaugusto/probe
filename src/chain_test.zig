@@ -122,6 +122,28 @@ test "a chain is named by its parts, a list by what is in it" {
     for (names, 0..) |x, i| for (names[i + 1 ..]) |y| try testing.expect(!std.mem.eql(u8, x, y));
 }
 
+/// A stage that changes nothing, its identity as long as one may be beside
+/// `words`.
+const LongNamed = struct {
+    pub const identity: []const u8 = &@as([Analyzer.max_name_bytes - "chain(words, )".len]u8, @splat('x'));
+
+    pub fn map(term: []const u8, _: []u8) []const u8 {
+        return term;
+    }
+};
+
+test "the identities of a chain take all the bytes they may, and one declaration holds several chains" {
+    const chains = .{
+        Chain(.{ a.Words, LongNamed }),
+        Chain(.{ a.Words, a.Casefold, a.Accents, a.Stop(&.{"the"}), a.Ngrams(2, 3) }),
+        Chain(.{ a.Words, a.Casefold, a.Accents, a.Stop(&.{"of"}), a.EdgeNgrams(2, 9) }),
+    };
+    try expect.equal(@as(usize, Analyzer.max_name_bytes), chains[0].name.len);
+    try expectTokens(chains[0], "tea", &.{token("tea", 0, 0, 3)});
+    try expectTokens(chains[2], "Tea", &.{ token("te", 0, 0, 3), token("tea", 0, 0, 3), token("ea", 1, 0, 3) });
+    try expectTokens(chains[3], "Tea", &.{ token("te", 0, 0, 3), token("tea", 0, 0, 3) });
+}
+
 test "a term longer than a chain's longest is cut to it on a code point" {
     const long: [Analyzer.token_bytes + 1]u8 = @splat('x');
     const memory = try testing.allocator.alignedAlloc(u8, Analyzer.alignment, Chain(.{ a.Whitespace, a.Accents, a.Casefold }).custom.bytes);

@@ -192,6 +192,9 @@ fn mapsOf(comptime list: []const type) []const type {
 
 /// The parts of a chain, checked.
 fn listOf(comptime parts: anytype) [parts.len]type {
+    // Each byte of an identity takes some branches, and one declaration may
+    // hold several chains.
+    @setEvalBranchQuota(1_000_000);
     if (parts.len == 0) @compileError("probe: an analysis has a tokenizer");
     comptime var list: [parts.len]type = undefined;
     inline for (&list, 0..) |*out, i| {
