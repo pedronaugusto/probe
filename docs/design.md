@@ -9,29 +9,47 @@ tree built in code. This describes the implementation in this repository; change
 In:
 
 - Text fields (analyzed, with positions and optionally byte offsets), keyword fields (exact terms),
-  numeric fields (`u64`, `i64`, aegis instants: columns for range filters and sorting), an external id
-  per document (an integer or a text), optional stored fields.
+  numeric fields (`u64`, `i64`, `f64`, `bool`, aegis instants: columns for range filters and sorting), an
+  external id per document (an integer or a text), any of them stored, and fields only stored.
+- A field that holds one value, perhaps none (`?T`) or several (`[]const T`), as its Zig type says.
 - Analysis on xenoglyph: UAX #29 words, NFKC_Casefold, and an identifier stage for code and logs
   (`parseSpan` is `parse` and `span`, and also `parseSpan` whole). An identifier's parts take consecutive
   positions from the word's own, the whole word shares its first part's, and the next word follows the
   last part. A query's text goes through the same analysis, so `parse span` and `parseSpan` both find
   `parseSpan`.
-- Queries: terms, phrases with slop, prefixes, regex terms, `and`, `or`, `not`, field scoping, numeric
-  ranges, `all`, boosts.
+- An analysis of the caller's own: a tokenizer and stages after it, given as types, some of them probe's
+  (accents, stop words, synonyms, n-grams).
+- Queries: terms, phrases with slop, a phrase whose last word is a prefix, prefixes, fuzzy terms, regex
+  terms, `and`, `or`, `not`, at least N of, best of, field scoping, numeric ranges, documents that have a
+  value, `all`, boosts, a score adjusted by a field.
 - Ranking: BM25 with `k1` and `b` per field, top-k by block-max WAND (disjunctions) and block-max
-  conjunction, counting, sorting by a numeric field.
-- Updates: add, delete by external id, every document added with it, update; `refresh` for visibility in
-  this process, `commit` for durability; merges under a tiered policy, run by the program.
+  conjunction, counting, sorting by several keys: the score, a numeric field, a keyword's text.
+- A hit's snippets, its matches told by position.
+- Updates: add, delete by external id, every document added with it, delete what a query matches, delete
+  all, update; `refresh` for visibility in this process, `commit` for durability; merges under a tiered
+  policy, run by the program.
 
 Out, by decision:
 
-- Stemming and stop words: language-specific morphology, a table for each language; a prefix query finds
-  a word's inflected endings without one.
+- Lists of stop words or synonyms: they are a language's or a program's, so the caller gives them.
 - Dictionary segmentation (Thai, Lao, Khmer, Myanmar, Chinese, Japanese): such text is indexed by UAX
   #29 words, code points for ideographs, and a query still finds it as a phrase.
-- Highlighting, facets, aggregations, vectors, distribution.
+- Marking a snippet's matches up: a snippet is a stranger's text, and only the program knows what it is
+  put into and how that is escaped.
+- Aggregations, vectors, distribution.
 
-Not there yet: fuzzy queries, an edit-distance automaton walked over the term dictionary.
+Not there yet, with the place each has in what follows:
+
+- Stemming by language: a stage of an analysis, `map` from a term to its stem.
+- Counts by value and by range: a walk of a query's documents over a field's column; a keyword's column
+  holds places in the dictionary, so a count is an array by place and only the winners are named.
+- Indexing on several tasks: each task fills a segment builder of its own, and the writer takes the closed
+  segments; searching in parallel: a sorted search already ranks each segment apart and joins the lists.
+- A field's terms by prefix with counts: the dictionary's walk, each term's document count at the head of
+  its postings. Sets and ranges of terms: the same walk between two keys, into the set a prefix makes.
+- Explained scores: each iterator tells the parts its `score` sums, on one document.
+- More like this: a document's terms from its stored text through its field's analysis, the best by idf,
+  as a disjunction.
 
 ## Index layout
 
@@ -55,7 +73,7 @@ bitmap, CRC-32C), since it changes while its segment does not. Segment numbers a
 | store | stored fields in 16 KiB blocks compressed with warp's LZ4, then the blocks' table with a CRC-32C of its own |
 | terms | per field, an FST from term bytes to the term's place among them, and a table giving each place its postings' address and its positions' |
 | lengths | each document's length per text field (`u32`) and the field totals |
-| columns | numeric columns, bit-packed per block with each block's min and max |
+| columns | numeric columns, bit-packed per block with each block's min and max; a column of several values has its starts by document before them; a keyword kept as a column holds its terms' places in the dictionary; then, for each field that may lack a value, a bitmap of the documents that have one |
 | ids | what the ids are, integers or texts; each document's id, a `u64`, or a text by its offsets in the texts end to end; each document added again with an id, paired with the one before it; external ids to doc ids (an FST) |
 
 **A text id lives in the ids section**, whole, not in the dictionary of the field it is read from. A
@@ -64,8 +82,20 @@ are one term, and a deletion by that term would take both. The ids section is he
 segment is open, so a delete and a hit read no stored block to name a document. The writer copies an id
 it keeps, and a search copies its hits' ids, so neither depends on the caller's bytes or the reader.
 
+**A field's values.** Every fixed-size value is a `u64` whose order is the value's: an `i64` with its sign
+bit flipped, an `f64` with all its bits flipped when it is negative and its sign bit alone when it is not,
+a `bool` as 0 or 1. The change is undone exactly, so a stored value is the value given, a NaN's bits too.
+A field's Zig type says how many values a document has in it: `T` one, `?T` one or none, `[]const T` any
+number. A field of one is written as it always was. Any other is stored behind the count of its values and
+has its bitmap of documents, since a column alone cannot say that a value is absent. Several texts of one
+field are analyzed one after the other with 100 positions between them, so no phrase runs from one into
+the next, and their lengths sum. A keyword given twice counts once.
+
+A field `stored` and nothing else is in the store alone: no term, no column, and a query on it is refused.
+
 The manifest is JSON through strand, a few lines readable by hand. It records what the ids are and the
-schema (fields, kinds, a numeric field's sign), the term length and the document length
+schema (fields, kinds, what a field's values are and how many a document has, the analysis of a text), the
+term length and the document length
 (`Limits.document_bytes`, which bounds what a stored block decodes to), so an index written with ids of
 another kind, with other fields or under another of the two limits is `SchemaMismatch`, a healthy index
 refused, with a diagnostic naming the first difference. A text field's `k1` and `b` are read when a
@@ -86,6 +116,30 @@ same segments through `aegis.Shared`. On Windows every open shares delete and th
 POSIX semantics, so a name goes at once while open handles stay valid; on a volume without them the name
 stays until the last handle closes, which is harmless since names are never reused.
 
+## Analysis
+
+An analysis is a type: a tokenizer and the stages after it, `Chain(.{ Words, Casefold, Stop(&words) })`.
+A tokenizer cuts a text into tokens, each a term with its position and its bytes in the text. A stage is
+of one of two forms. `map` makes one term of one, or none; case folding and accents are such, and so
+would a stemmer be. `Over(Inner)` is an iterator over the one before it, and adds or drops tokens; stop
+words, synonyms, n-grams and an identifier's parts are such. Only a `map` can be put to a prefix or a
+fuzzy term, which are pieces of words and not words, and that is why the two are apart. The two analyses
+probe names are chains of the same parts, composed at compile time, so a field that uses one runs the
+code it ran before.
+
+A stop word leaves its position empty, so a phrase still knows the distance across it. A synonym is
+emitted at its word's position. An n-gram is at the position of its first letter, the longest last, and
+of several tokens at one position the last stands for them in a query, as with an identifier's parts.
+
+A chain names itself: its parts' names in order, a list's with a hash of its words. The manifest records
+the name, and an index written with another is `SchemaMismatch` that gives both. A caller's own part
+gives its name as `identity` and changes it when what it does changes; probe cannot see that it did.
+
+A caller's part is code probe did not write. A token whose position or start goes back, or that lies
+outside the text, is `BadToken`, and its document is not added.
+
+Accents are taken off Latin and Greek letters only: in most other scripts a mark is part of the letter.
+
 ## Queries
 
 A query tree compiles to iterators over postings with `advance(target)`, passing blocks by their skip
@@ -93,6 +147,29 @@ entries. Conjunctions lead with the rarest term, a `not` checked last; phrases i
 positions; prefixes expand through each segment's FST up to `Limits.expansions` terms (more is
 `TooManyTerms`, before any postings are read); numeric ranges skip column blocks by their min and max.
 Deleted documents are dropped as hits are collected.
+
+**A phrase whose last word is a prefix** expands that word like a prefix, then checks it only in the
+documents that hold the words before it, its terms' positions merged. It scores by the words given whole.
+
+**Fuzzy terms.** A fuzzy term matches the terms within 1 or 2 edits of it, an edit being a code point
+added, dropped, changed or swapped with the next. The walk of the dictionary keeps a row of the edit table
+for each byte of its path, five cells wide at most, and leaves a branch once its row has no cell within the
+edits. The rows a search works out are counted against `Limits.fuzzy_steps` and its terms against
+`Limits.expansions`; past either the search is `TooManyTerms`. A term scores `1 / (1 + edits)`: how rare a
+misspelling is says nothing about how good a match it is.
+
+**Documents that have a value** in a field are its bitmap, or all of them where a field has one always.
+
+**Several values.** A range matches a document any of whose values is in it. Sorted by such a field, a
+document stands by its least value going up and its greatest going down.
+
+**Deleting by query.** `deleteMatching` publishes what was added, as `refresh` does, finds every live
+document the query matches in all segments, then marks them: an error on the way marks none. Deleting by
+a term is that with a query of a term. `deleteAll` reads nothing.
+
+**At least N of** some clauses counts, on each document, those that match, and scores their sum. **Best of**
+takes the highest, and `tie` times the rest; a word sought in a title and a body is then not counted
+twice. The bound of either is the bound a disjunction has.
 
 **Regex terms.** A `/pattern/` walks each segment's FST with spectra's stepping automaton: a branch whose
 state is dead is passed over, and a term is taken where the state at its end is a match, up to
@@ -121,11 +198,26 @@ past every rounding the `f32` score can add. The block-max conjunction does the 
 window from a document to the least last document of the blocks holding it is passed unscored when its
 summed bounds do not beat the worst hit held.
 
+**Adjusted by a field.** `adjust` multiplies a clause's score by `1 + weight * f(value)`, `f` one of three
+curves from 0 to 1: `value / (value + pivot)` for a number that is better when larger, `scale / (scale +
+|value - origin|)` for one that is better near a point, a date near today, and the value itself held to 0
+to 1. A document without the value keeps its score. Because `f` ends at 1, `1 + weight` times the clause's
+bound is a bound, and blocks are still passed over. The curves are IEEE basic operations, so the bits are
+the same on every target; an exponential would not be.
+
 **Scores and ties.** A score is an `f32` computed in a fixed order, so a query on a snapshot gives the
 same bits on every target. The logarithm is probe's own, made of IEEE basic operations, since a C
 library's `log` differs in its last bit between targets; it is within two units in the last place of the
 platform's. Equal scores order by place in the snapshot (segment, then doc id), so a top-k is one
 deterministic list and a `Cursor` resumes it exactly.
+
+**Sorting by other than the score.** A sort is a list of keys: the score, a numeric field, a keyword field
+declared with `.column`. A keyword's column holds each document's place in its segment's dictionary, and
+places rise with the text, so inside a segment texts sort as numbers. Places of two segments do not
+compare: each segment gives its own best, the texts of those alone are read back from the dictionary, and
+the lists are merged. A document without a value is last whichever way the key goes. A `Cursor` holds
+its hit's document and not its keys, which are read again from the snapshot. A search by the score alone
+does none of this.
 
 **Totals and pages.** `count_up_to` (1000) matches are counted exactly, past them the total is
 `at_least`. `after` resumes from a `Cursor`; a cursor or hit of another commit, or of another snapshot
@@ -136,7 +228,21 @@ of a writer, is `StaleHit`, told by its `SegmentRef`. `stored` returns `Index(Do
 or `-x` excludes, parentheses group. A word with no field searches the default fields, each through its
 own analysis: one term, or when it splits, the phrase of its parts. `field:word`, `field:(...)`,
 `"..."~slop`, `word*`, `/pattern/` with `\/` a slash, `field:[a TO b]` with `*` open, `field:5`, `*`,
-`^boost`, `\` escaping a byte. A query that does not read fails with a `QueryProblem` at its byte.
+`^boost`, `\` escaping a byte. `"... word"*` is a phrase whose last word is a prefix, `word~`, `word~1` and
+`word~2` are fuzzy, `field:*` is the documents that have a value. A query that does not read fails with a
+`QueryProblem` at its byte.
+
+The program chooses how a text is read, and the person who typed it cannot: whether clauses side by side
+all match, any or at least N; what each default field weighs, and whether their scores are summed or the
+best is taken; whether the reading is lenient. Read leniently, what is no syntax is words: a run of bytes
+that does not read is taken up to the next blank as a word, an open quote or bracket ends with the text,
+an operator with nothing beside it is passed over. The limits refuse as ever.
+
+**Snippets** are cut from a text, not from the index: `snippets` analyzes a hit's stored text, or the
+program's own copy, again, marks the tokens the query's leaves match, and chooses the windows with the
+most of the query's terms. So nothing is kept on disk for them, and they cost by the length of the text
+of the few hits shown, up to `analyzed` bytes. A phrase marks its words only where it matches; what is
+under a `not` marks nothing. A snippet gives slices of the text and the matches' places in it.
 
 ## Merges
 
@@ -173,7 +279,8 @@ are `aegis.id.Id(Doc, u64)`, or `[]const u8` where the id field is one; a text's
 rise inside their section when it is opened. A document past `Limits.document_bytes`, or a text id past
 `Limits.id_bytes`, is `FieldTooLong` before analysis. The parser bounds a query's clauses, each term of
 a phrase one, its depth and the memory its patterns take together, and a search bounds the terms a
-prefix or a regex expands to.
+prefix, a fuzzy term or a regex expands to and the steps a fuzzy term takes through a dictionary. A
+column's starts are checked to rise to its last value when the segment is opened.
 
 ## Proof
 
