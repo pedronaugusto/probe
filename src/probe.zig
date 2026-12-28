@@ -37,6 +37,7 @@ pub const MergePolicy = @import("merge.zig").Policy;
 pub const OpenError = index.OpenError;
 pub const AddError = index.AddError;
 pub const FlushError = index.FlushError;
+pub const DeleteError = index.DeleteError;
 pub const CommitError = index.CommitError;
 pub const MergeError = index.MergeError;
 pub const QueryParseError = index.QueryParseError;

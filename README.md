@@ -103,6 +103,8 @@ A document's id is a `u64`, an aegis id of `u64`, or a text: `.id = .path` names
 documents of that path, and `w.delete("notes/old.md")` deletes them. A text id is exact at any
 length up to `Limits.id_bytes` (4096), however its field is indexed; to search by it, declare
 the field a `.keyword` too. A hit's id lives until `Hits.deinit`, after the reader too.
+`r.find(id)` gives the document of an id, for `r.stored`. `w.deleteMatching(io, &query)` deletes
+what a query matches, and `w.deleteAll()` everything.
 
 A field is `.text` (searched by its words), `.keyword` (by its bytes whole), `.numeric` (`u64`,
 `i64`, `f64`, `bool` or an aegis scalar of either integer: ranges and sorting), or only

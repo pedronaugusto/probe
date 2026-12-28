@@ -13,6 +13,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A field may be a `?T`, whose document may have no value there, or a `[]const T` of several: `labels: []const []const u8`, `grade: ?f64`. A word or a range matches a document any of whose values it does, a phrase never runs from one text into the next, a sort takes the least value going up and the greatest going down, and a stored field comes back as its type. Each value of a field of several counts 10 bytes in what `Limits.document_bytes` bounds.
 - `labels:*` in a query, and `Index(Doc).Query.Builder.has`, are the documents that have a value in the field.
 - `Index(Doc).ValueOf(field)`, the type of one value of a field, and `Schema.Arity`, `Schema.ElementOf`, `Schema.Field.hasColumn` and `Schema.Field.keepsPresence`.
+- `Index(Doc).Reader.find` gives the document of an id as a hit, for `stored`.
+- `Index(Doc).Writer.deleteMatching` deletes every document a query matches and says how many, and `Index(Doc).Writer.deleteAll` deletes them all. `DeleteError` is what the first can fail with.
 - `Schema.ValueKind`, `Schema.Bounds`, `Schema.fromColumn` and `Schema.Field.hasTerms`.
 
 ### Changed

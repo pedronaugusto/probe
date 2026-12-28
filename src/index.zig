@@ -64,6 +64,9 @@ pub const AddError = error{ FieldTooLong, Corrupt, Canceled, ReadFailed, OutOfMe
 /// What `refresh` can fail with. `Corrupt` and `ReadFailed` are of the segments
 /// already in the index, read for the documents that are replaced.
 pub const FlushError = error{ Corrupt, Canceled, ReadFailed, OutOfMemory };
+/// What `deleteMatching` can fail with: what `refresh` can, and what a search
+/// of the query can.
+pub const DeleteError = error{ TooManyTerms, Corrupt, Canceled, ReadFailed, OutOfMemory };
 pub const CommitError = InnerWriter.CommitError;
 pub const MergeError = InnerWriter.MergeError;
 pub const QueryParseError = query.parse.Error;
@@ -190,6 +193,24 @@ pub fn Index(comptime Doc: type) type {
                 try w.inner.delete(keyOf(id));
             }
 
+            /// Deletes every document that `q` matches, those added since the
+            /// last `refresh` too, which it does first: how many. Deleting by
+            /// a term is this with a query of the term. One that fails
+            /// deletes nothing, though what was added may be refreshed.
+            pub fn deleteMatching(w: *Writer, io: Io, q: *const Query) DeleteError!u64 {
+                try w.inner.refresh(io);
+                var snapshot = try w.inner.reader();
+                defer snapshot.deinit();
+                const found = try query.exec.matching(w.gpa, io, &snapshot, &q.tree.root, w.limits);
+                defer query.exec.deinitSets(w.gpa, found);
+                return w.inner.deleteEach(found);
+            }
+
+            /// Deletes every document. One that fails deletes nothing.
+            pub fn deleteAll(w: *Writer) Allocator.Error!void {
+                try w.inner.deleteAll();
+            }
+
             /// Deletes the documents of `doc`'s id, then adds `doc` as `add`
             /// does; one that fails does neither.
             pub fn update(w: *Writer, io: Io, doc: Doc) AddError!void {
@@ -304,7 +325,7 @@ pub fn Index(comptime Doc: type) type {
         }
 
         /// A document a query matched. A text id is its `Hits`', valid until
-        /// `Hits.deinit`.
+        /// `Hits.deinit`; of one from `Reader.find`, the caller's.
         pub const Hit = struct {
             id: Id,
             score: f32,
@@ -426,6 +447,29 @@ pub fn Index(comptime Doc: type) type {
                 const full = if (@TypeOf(options.top).init(@intCast(found.len))) |len| len.eql(options.top) else |_| false;
                 const next: ?Cursor = if (full) .{ .segment = r.refOf(found[found.len - 1].segment), .last = found[found.len - 1] } else null;
                 return .{ .gpa = r.gpa, .hits = hits, .total = total, .next = next, .keys = keys };
+            }
+
+            /// The document of `id`, for `stored`; null when the snapshot
+            /// holds none. Of several added with one id it is one of them.
+            /// Its score is 0, and its id, where that is a text, is the one
+            /// given.
+            pub fn find(r: *const Reader, id: Id) error{Corrupt}!?Hit {
+                var place = r.inner.segments.len;
+                while (place > 0) {
+                    place -= 1;
+                    const s = &r.inner.segments[place];
+                    var docs = try s.read().docsOf(keyOf(id));
+                    while (docs.next()) |doc| {
+                        if (s.isDeleted(doc)) continue;
+                        return .{
+                            .id = id,
+                            .score = 0,
+                            .segment = r.refOf(@intCast(place)),
+                            .doc = ids.DocId.from(doc, s.docs()) catch aegis.assert.never("an id's document is in its segment"),
+                        };
+                    }
+                }
+                return null;
             }
 
             /// How many live documents match `q`: matched, never scored.

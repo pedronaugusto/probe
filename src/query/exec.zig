@@ -326,6 +326,39 @@ pub fn countUpTo(gpa: Allocator, io: Io, snapshot: *const Reader, root: *const N
     return n;
 }
 
+/// The live documents of `snapshot` that match `root`, a set for each of its
+/// segments, in order; `deinitSets` frees them.
+pub fn matching(gpa: Allocator, io: Io, snapshot: *const Reader, root: *const Node, limits: Limits) Error![]bitmap.Bitmap {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var run: Run = try .init(arena.allocator(), io, snapshot, root, limits);
+    const sets = try gpa.alloc(bitmap.Bitmap, snapshot.segments.len);
+    var made: usize = 0;
+    errdefer {
+        for (sets[0..made]) |*set| set.deinit(gpa);
+        gpa.free(sets);
+    }
+    for (snapshot.segments, sets) |*s, *set| {
+        set.* = try .init(gpa, s.docs());
+        made += 1;
+        var it = try run.compile(s);
+        defer run.reset();
+        var doc: u32 = 0;
+        while (true) : (doc += 1) {
+            doc = try it.seek(doc);
+            if (doc == done) break;
+            try run.collected();
+            if (!s.isDeleted(doc)) set.add(doc);
+        }
+    }
+    return sets;
+}
+
+pub fn deinitSets(gpa: Allocator, sets: []bitmap.Bitmap) void {
+    for (sets) |*set| set.deinit(gpa);
+    gpa.free(sets);
+}
+
 /// Past every document of a segment.
 const done = std.math.maxInt(u32);
 

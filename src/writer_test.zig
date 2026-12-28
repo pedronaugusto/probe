@@ -18,6 +18,7 @@ const Schema = @import("Schema.zig");
 const segment = @import("segment.zig");
 const IdKind = @import("ids.zig").Kind;
 const reference = @import("testing/reference.zig");
+const query = @import("query.zig");
 
 const testing = std.testing;
 const expect = @import("shakedown").expect;
@@ -88,7 +89,7 @@ fn expectPruned(dir: std.Io.Dir, id_kind: IdKind, keep: u8) !void {
     }
 }
 
-const Op = enum { add, delete, update, refresh, commit, reopen, snapshot, open_reader, reopen_reader, merge };
+const Op = enum { add, delete, delete_found, delete_all, update, refresh, commit, reopen, snapshot, open_reader, reopen_reader, merge };
 
 /// The most snapshots a run keeps open at once.
 const max_taken = 4;
@@ -144,6 +145,21 @@ fn againstModel(id_kind: IdKind, case: *shakedown.Case) anyerror!void {
                 try w.delete(key);
                 try deleteFrom(&current, id);
             },
+            // One document by what it holds, whatever others share its id.
+            .delete_found => {
+                if (current.items.len == 0) continue;
+                const place = gen.intRange(s, usize, 0, current.items.len - 1);
+                const gone = current.orderedRemove(place);
+                try expect.equal(@as(u64, 1), try deleteSerial(&w, gone.serial));
+                try expect.equal(@as(u64, 0), try deleteSerial(&w, gone.serial));
+                try expectHolds(&w, current.items);
+            },
+            .delete_all => {
+                if (gen.intRange(s, u8, 0, 3) != 0) continue;
+                try w.deleteAll();
+                current.clearRetainingCapacity();
+                try expectHolds(&w, &.{});
+            },
             .refresh => {
                 try w.refresh(io);
                 try expectHolds(&w, current.items);
@@ -192,6 +208,19 @@ fn againstModel(id_kind: IdKind, case: *shakedown.Case) anyerror!void {
         }
     }
     try expectUnchanged(taken.items);
+}
+
+/// Deletes the document whose `serial` is the one given, found by a query.
+fn deleteSerial(w: *Writer, serial: u32) !u64 {
+    const gpa = testing.allocator;
+    var text: [10]u8 = undefined;
+    try w.refresh(io);
+    var r = try w.reader();
+    defer r.deinit();
+    const root: query.Tree.Node = .{ .term = .{ .field = 1, .bytes = try std.mem.print(&text, "{d}", .{serial}) } };
+    const found = try query.exec.matching(gpa, io, &r, &root, .{});
+    defer query.exec.deinitSets(gpa, found);
+    return w.deleteEach(found);
 }
 
 /// Keeps `r`, which holds `docs`, closing the oldest snapshot past
@@ -280,6 +309,25 @@ test "an id updated again and again is deleted in steps as many as its documents
         try expect.equal(@as(u64, 1), w.walked);
         _ = try w.commit(io);
         try expectHolds(&w, &.{.{ .id = 7, .serial = updates + 1 }});
+    }
+}
+
+test "a document deleted by what it holds leaves one added before it with its id, which a delete by the id takes" {
+    for ([_]bool{ false, true }) |reopened| {
+        var tmp = testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        var w: Writer = try .open(testing.allocator, io, tmp.dir, &schema, .{ .durability = .none });
+        defer w.deinit(io);
+        for (0..3) |n| try put(&w, .integer, .{ .id = 7, .serial = @intCast(n) }, false);
+        try expect.equal(@as(u64, 1), try deleteSerial(&w, 2));
+        try expectHolds(&w, &.{ .{ .id = 7, .serial = 0 }, .{ .id = 7, .serial = 1 } });
+        _ = try w.commit(io);
+        if (reopened) {
+            w.deinit(io);
+            w = try .open(testing.allocator, io, tmp.dir, &schema, .{ .durability = .none });
+        }
+        try w.delete(.{ .integer = 7 });
+        try expectHolds(&w, &.{});
     }
 }
 

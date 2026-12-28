@@ -106,6 +106,11 @@ const Live = struct {
     committed: bool,
     deletions_generation: ?u64 = null,
     changed: bool = false,
+    /// Whether a document of an id may be deleted while one added before it
+    /// with the same id is not: a query deletes by what a document holds,
+    /// where a delete by id takes every one before it. Not known of deletions
+    /// read from a file.
+    scattered: bool = false,
 
     fn segmentOf(l: *const Live) *const read.Segment {
         return l.held.get().read();
@@ -219,6 +224,7 @@ pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, o
                 live.deleted_count = entry.deletions.?.count;
                 live.committed_count = live.deleted_count;
                 live.deletions_generation = entry.deletions.?.generation;
+                live.scattered = true;
             }
             w.live.appendAssumeCapacity(live);
         }
@@ -343,16 +349,20 @@ fn gathered(w: *const Writer) u32 {
 }
 
 /// Finds every live document of `id` in the closed segments (`doomed`), and
-/// makes room to delete them, so `deleteFound` cannot fail. A delete takes
-/// every document added with the id before it, so the first one met that is
-/// deleted, from the last added back, ends a segment's.
+/// makes room to delete them, so `deleteFound` cannot fail. A delete by id
+/// takes every document added with the id before it, so where nothing else
+/// deleted (`Live.scattered`), the first one met that is deleted, from the
+/// last added back, ends a segment's.
 fn find(w: *Writer, id: IdKey) AddError!void {
     w.doomed.clearRetainingCapacity();
     for (w.live.items, 0..) |*l, live| {
         var docs = try l.segmentOf().docsOf(id);
         while (docs.next()) |doc| {
             w.walked += 1;
-            if (l.deleted) |d| if (d.has(doc)) break;
+            if (l.deleted) |d| if (d.has(doc)) {
+                if (l.scattered) continue;
+                break;
+            };
             try l.reserve(w.gpa);
             try w.doomed.append(w.gpa, .{ .live = live, .doc = doc });
         }
@@ -364,6 +374,36 @@ fn find(w: *Writer, id: IdKey) AddError!void {
 fn deleteFound(w: *Writer, id: IdKey, docs: u32) void {
     for (w.doomed.items) |d| w.live.items[d.live].delete(d.doc);
     if (w.building) |*b| b.delete(id, docs);
+}
+
+/// Deletes the documents of `found`: a set for each segment of the writer's
+/// `reader`, taken since the writer last changed, in order. How many were not
+/// deleted before. One that fails deletes nothing.
+pub fn deleteEach(w: *Writer, found: []const bitmap.Bitmap) Allocator.Error!u64 {
+    aegis.assert.invariant(found.len == w.live.items.len and w.gathered() == 0, "what is deleted was found in the writer as it stands");
+    for (w.live.items, found) |*l, set| if (set.count() > 0) try l.reserve(w.gpa);
+    var n: u64 = 0;
+    for (w.live.items, found) |*l, set| {
+        const before = l.deleted_count;
+        for (set.words, 0..) |bits, i| {
+            var left = bits;
+            while (left != 0) : (left &= left - 1) l.delete(@intCast(i * 64 + @ctz(left)));
+        }
+        if (l.deleted_count == before) continue;
+        n += l.deleted_count - before;
+        l.scattered = true;
+    }
+    return n;
+}
+
+/// Deletes every document, those of the segment being built among them. One
+/// that fails deletes nothing.
+pub fn deleteAll(w: *Writer) Allocator.Error!void {
+    for (w.live.items) |*l| try l.reserve(w.gpa);
+    for (w.live.items) |*l| for (0..l.docs) |doc| l.delete(@intCast(doc));
+    if (w.building) |*b| b.deinit();
+    w.building = null;
+    w.building_bytes = 0;
 }
 
 /// Closes the segment being built, in memory, with its documents deleted

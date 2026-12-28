@@ -693,6 +693,113 @@ test "a text id deletes every document added with it, in every segment" {
     }
 }
 
+fn expectNamed(r: *const Notes.Reader, id: []const u8, held: bool) !void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const hit = try r.find(id) orelse return try testing.expect(!held);
+    try testing.expect(held);
+    try testing.expectEqualStrings(id, hit.id);
+    try expect.equal(id.ptr, hit.id.ptr);
+    _ = try r.stored(io, hit, arena.allocator());
+}
+
+test "a document is found by its id, in any segment, while it is not deleted" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const w = try Notes.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none });
+    defer w.deinit(io);
+    try w.add(io, .{ .path = "a", .body = "alpha" });
+    try w.add(io, .{ .path = "gone", .body = "beta" });
+    _ = try w.commit(io);
+    try w.update(io, .{ .path = "a", .body = "gamma" });
+    try w.delete("gone");
+    try w.refresh(io);
+    const r = try w.reader();
+    defer r.deinit();
+    try expectNamed(r, "a", true);
+    for ([_][]const u8{ "gone", "", "b", "aa" }) |id| try expectNamed(r, id, false);
+    // A hit of one snapshot is not another's.
+    const other = try w.reader();
+    defer other.deinit();
+    try expect.failure(error.StaleHit, other.stored(io, (try r.find("a")).?, testing.allocator));
+
+    const typed = probe.Index(Entry);
+    const entries_dir = try tmp.dir.createDirPathOpen(io, "entries", .{ .open_options = .{ .iterate = true } });
+    defer entries_dir.close(io);
+    const e = try filled(entries_dir);
+    defer e.deinit(io);
+    const er: *typed.Reader = try e.reader();
+    defer er.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for (entries) |entry_| {
+        const stored = try er.stored(io, (try er.find(entry_.seq)).?, arena.allocator());
+        try testing.expectEqualStrings(entry_.message, stored.message);
+    }
+}
+
+test "deleting by a query takes what it matches, what was not refreshed too, and says how many" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const w = try filled(tmp.dir);
+    defer w.deinit(io);
+    try w.add(io, entry(6, 30, "ERR", "disk full again"));
+    var full = try parsed("level:ERR disk");
+    defer full.deinit();
+    try expect.equal(@as(u64, 2), try w.deleteMatching(io, &full));
+    try expect.equal(@as(u64, 0), try w.deleteMatching(io, &full));
+    _ = try w.commit(io);
+    var every = try parsed("*");
+    defer every.deinit();
+    {
+        const r = try Index.openReader(testing.allocator, io, tmp.dir, .{});
+        defer r.deinit();
+        try expect.equal(@as(u64, 4), try r.count(io, &every));
+    }
+    try w.add(io, entry(7, 40, "INFO", "added and dropped"));
+    try w.deleteAll();
+    try w.add(io, entry(8, 50, "INFO", "added after"));
+    _ = try w.commit(io);
+    const r = try Index.openReader(testing.allocator, io, tmp.dir, .{});
+    defer r.deinit();
+    try expect.equal(@as(u64, 1), try r.count(io, &every));
+    try testing.expect(try r.find(.fromRaw(8)) != null);
+}
+
+test "a delete by a query past its limits, or out of memory, deletes nothing" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    {
+        const w = try filled(tmp.dir);
+        w.deinit(io);
+    }
+    var some = try parsed("message:(s* OR p*)");
+    defer some.deinit();
+    var every = try parsed("*");
+    defer every.deinit();
+    {
+        const w = try Index.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none, .limits = .{ .expansions = 1 } });
+        defer w.deinit(io);
+        try expect.failure(error.TooManyTerms, w.deleteMatching(io, &some));
+        try expect.equal(@as(u64, entries.len), try w.deleteMatching(io, &every));
+    }
+    var n: usize = 0;
+    while (true) : (n += 1) {
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{ .resize_fail_index = 0 });
+        const w = try Index.openWriter(failing.allocator(), io, tmp.dir, .{ .durability = .none });
+        defer w.deinit(io);
+        failing.fail_index = failing.alloc_index + n;
+        const deleted = w.deleteMatching(io, &some) catch |err| {
+            try expect.equal(error.OutOfMemory, err);
+            failing.fail_index = std.math.maxInt(usize);
+            try expect.equal(@as(u64, entries.len), try w.deleteMatching(io, &every));
+            continue;
+        };
+        try expect.equal(@as(u64, 4), deleted);
+        break;
+    }
+}
+
 test "a hit's id outlives its reader" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
