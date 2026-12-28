@@ -41,7 +41,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Index(Doc).SearchOptions.sort` is a list, `[]const Index(Doc).Sort`: write `.sort = &.{.{ .field = .{ .by = .at } }}` for `.sort = .{ .field = .{ .by = .at } }`.
 - `Index(Doc).Cursor.last` has no `key` and no `absent`: a sort reads the values of the hit's document again. One that names a document its segment has not is `error.StaleHit`.
 - `Schema.Kind` has a member `stored`: a `switch` over it takes one more prong.
-- `Schema.Field.signed` is `Schema.Field.value`, a `Schema.ValueKind`: write `.value = .signed` for `.signed = true`, and `.value = .unsigned` for a numeric field without it.
+- `Schema.Field.signed` is `Schema.Field.value`, and `Manifest.Field.signed` is `Manifest.Field.value`, each a `Schema.ValueKind`: write `.value = .signed` for `.signed = true`, and `.value = .unsigned` for a numeric field without it.
 
 ## [0.2.2] - 2026-12-27
 
