@@ -249,8 +249,10 @@ again counts against `Limits.clauses`, so a text is read a bounded number of tim
 **Snippets** are cut from a text, not from the index: `snippets` analyzes a hit's stored text, or the
 program's own copy, again, marks the tokens the query's leaves match, and chooses the windows with the
 most of the query's terms. So nothing is kept on disk for them, and they cost by the length of the text
-of the few hits shown, up to `analyzed` bytes. A phrase marks its words only where it matches; what is
-under a `not` marks nothing. A snippet gives slices of the text and the matches' places in it.
+of the few hits shown, up to `analyzed` bytes. A clause a query repeats is put to the text once, and each
+distinct term of the text once to each clause, so the work is at most the text's times the query's
+clauses, and the memory the text's own. A phrase marks its words only where it matches; what is under a
+`not` marks nothing. A snippet gives slices of the text and the matches' places in it.
 
 ## Merges
 

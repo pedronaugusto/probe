@@ -109,6 +109,60 @@ test "a long word is matched cut as the index holds it" {
     try expectShown("body:abcdefgh*", "abcdxyz abc", .{ .term_bytes = 4 }, &.{"[abcdxyz] abc"});
 }
 
+test "a word that a query repeats is one of its terms" {
+    try expectShown("body:(aa OR aa OR aa OR bb OR cc)", "aa x x x x bb cc", .{ .bytes = 5 }, &.{"[bb] [cc]"});
+    try expectShown("body:(aa OR \"aa bb\" OR \"aa bb\" OR cc OR dd)", "aa bb x x x x aa cc dd", .{ .bytes = 8 }, &.{"[aa] [cc] [dd]"});
+}
+
+test "what a snippet takes is the text's, not the text's for each clause of the query" {
+    const text = try testing.allocator.alloc(u8, 40_000);
+    defer testing.allocator.free(text);
+    for (text, 0..) |*b, i| b.* = if (i % 2 == 0) 'a' else ' ';
+    // Every clause matches every word, as every term of the phrase does.
+    var nodes: [1024]query.Tree.Node = @splat(.{ .term = .{ .field = 0, .bytes = "a" } });
+    const terms: [256][]const u8 = @splat("a");
+    var positions: [terms.len]u32 = undefined;
+    for (&positions, 0..) |*p, i| p.* = @intCast(i);
+    nodes[0] = .{ .phrase = .{ .field = 0, .terms = &terms, .positions = &positions } };
+    const root: query.Tree.Node = .{ .@"or" = &nodes };
+    const memory = try testing.allocator.alloc(u8, 32 * 1024 * 1024);
+    defer testing.allocator.free(memory);
+    var fixed: std.heap.FixedBufferAllocator = .init(memory);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const got = try snippet.of(fixed.allocator(), arena.allocator(), &schema, 0, &root, text, .{ .bytes = 9 });
+    try expect.equal(@as(usize, 1), got.len);
+    try expect.equal(@as(usize, 5), got[0].matches.len);
+}
+
+/// A tokenizer whose one token is at the text's start and of none of its
+/// bytes.
+const Begins = struct {
+    pub const identity = "begins";
+    given: bool = false,
+
+    pub fn init(_: []const u8) Begins {
+        return .{};
+    }
+
+    pub fn next(b: *Begins) ?probe.analysis.Token {
+        if (b.given) return null;
+        b.given = true;
+        return .{ .term = "begin", .position = 0, .start = 0, .end = 0 };
+    }
+};
+
+test "a token of no bytes marks nothing" {
+    const begins = [_]Schema.Field{.{ .name = "body", .kind = .text, .analysis = .{ .custom = &probe.analysis.Chain(.{Begins}).custom } }};
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const root: query.Tree.Node = .{ .term = .{ .field = 0, .bytes = "begin" } };
+    const got = try snippet.of(testing.allocator, arena.allocator(), &begins, 0, &root, "abcdef", .{ .bytes = 3, .count = 3 });
+    try expect.equal(@as(usize, 1), got.len);
+    try testing.expectEqualStrings("abc", got[0].text);
+    try expect.equal(@as(usize, 0), got[0].matches.len);
+}
+
 test "a stranger's text is given back as it is, markup and all" {
     const text = "<script>alert(1)</script> & <b>";
     try expectShown("body:alert", text, .{}, &.{"<script>[alert](1)</script> & <b>"});
