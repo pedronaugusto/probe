@@ -11,7 +11,9 @@
 //!   positions longer than the phrase; scored by BM25 with the sum of its
 //!   terms' idfs and a frequency of `1 / (1 + extra)` for each position of
 //!   its first term that starts a match, `extra` the shortest match's
-//!   length past the phrase's (so 1 per match when exact).
+//!   length past the phrase's (so 1 per match when exact). One whose last
+//!   term is a `prefix` takes any term that starts with it there, and scores
+//!   by the idfs of the terms before it.
 //! - `prefix`: the documents holding a term that starts with its bytes,
 //!   scored 1.
 //! - `regex`: the documents holding a term its pattern matches whole, scored
@@ -79,6 +81,9 @@ pub const Phrase = struct {
     terms: []const []const u8,
     positions: []const u32,
     slop: u32 = 0,
+    /// Whether the last of the terms, after another at least, stands for
+    /// every term that starts with it.
+    prefix: bool = false,
 };
 
 /// Column values of a numeric field (`Schema.columnValue`), both included.
@@ -138,6 +143,7 @@ fn checkAt(node: *const Node, schema: []const Schema.Field, limits: Limits, held
             const f = try fieldOf(schema, p.field);
             if (f.kind != .text or !f.positions) return error.Invalid;
             if (p.terms.len == 0 or p.terms.len != p.positions.len) return error.Invalid;
+            if (p.prefix and p.terms.len == 1) return error.Invalid;
             for (p.positions[1..], p.positions[0 .. p.positions.len - 1]) |after, before| {
                 if (after <= before) return error.Invalid;
             }

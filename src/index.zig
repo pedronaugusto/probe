@@ -622,7 +622,16 @@ pub fn Index(comptime Doc: type) type {
 
                 pub fn phrase(b: *Builder, comptime field: Field, text: []const u8, slop: u32) QueryParseError!Clause {
                     comptime hasTerms(field);
-                    return b.clauseOf(try query.parse.phraseClause(&b.arena, fields, b.limits, placeOf(field), text, slop));
+                    return b.clauseOf(try query.parse.phraseClause(&b.arena, fields, b.limits, placeOf(field), text, slop, false));
+                }
+
+                /// The phrase of `text`, its last word any that starts with
+                /// it: what a person has typed so far. Of one word it is
+                /// that prefix; with a blank after its last word, that word
+                /// is finished and it is a phrase.
+                pub fn phrasePrefix(b: *Builder, comptime field: Field, text: []const u8, slop: u32) QueryParseError!Clause {
+                    comptime hasTerms(field);
+                    return b.clauseOf(try query.parse.phraseClause(&b.arena, fields, b.limits, placeOf(field), text, slop, true));
                 }
 
                 pub fn prefix(b: *Builder, comptime field: Field, text: []const u8) QueryParseError!Clause {

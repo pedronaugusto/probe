@@ -50,7 +50,7 @@ fn equal(a: *const Node, b: *const Node) bool {
         .term => |t| t.field == b.term.field and std.mem.eql(u8, t.bytes, b.term.bytes),
         .prefix => |t| t.field == b.prefix.field and std.mem.eql(u8, t.bytes, b.prefix.bytes),
         .regex => |x| x.field == b.regex.field and x.fold == b.regex.fold and std.mem.eql(u8, x.pattern, b.regex.pattern),
-        .phrase => |p| p.field == b.phrase.field and p.slop == b.phrase.slop and std.mem.eql(u32, p.positions, b.phrase.positions) and p.terms.len == b.phrase.terms.len and for (p.terms, b.phrase.terms) |x, y| {
+        .phrase => |p| p.field == b.phrase.field and p.slop == b.phrase.slop and p.prefix == b.phrase.prefix and std.mem.eql(u32, p.positions, b.phrase.positions) and p.terms.len == b.phrase.terms.len and for (p.terms, b.phrase.terms) |x, y| {
             if (!std.mem.eql(u8, x, y)) break false;
         } else true,
         .range => |r| std.meta.eql(r, b.range),
@@ -100,6 +100,16 @@ test "each form of the language reads as its tree" {
     try expectReads("body:(alpha OR beta)", .{ .@"or" = &.{ term(body, "alpha"), term(body, "beta") } });
     try expectReads("body:alpha^2.5", .{ .boost = .{ .node = &term(body, "alpha"), .by = 2.5 } });
     try expectReads("body:\"Segment merge\"~2", .{ .phrase = .{ .field = body, .terms = &.{ "segment", "merge" }, .positions = &.{ 0, 1 }, .slop = 2 } });
+    // Its last word a prefix, unless something follows it.
+    const typed: Node = .{ .phrase = .{ .field = body, .terms = &.{ "segment", "mer" }, .positions = &.{ 0, 1 }, .prefix = true } };
+    try expectReads("body:\"Segment mer\"*", typed);
+    try expectReads("\"Segment mer\"* body:x", .{ .@"and" = &.{ typed, term(body, "x") } });
+    try expectReads("body:\"Segment mer\"~2*^2", .{ .boost = .{ .node = &.{ .phrase = .{ .field = body, .terms = &.{ "segment", "mer" }, .positions = &.{ 0, 1 }, .slop = 2, .prefix = true } }, .by = 2 } });
+    try expectReads("body:\"Segment mer \"*", .{ .phrase = .{ .field = body, .terms = &.{ "segment", "mer" }, .positions = &.{ 0, 1 } } });
+    try expectReads("body:\"Seg\"*", .{ .prefix = .{ .field = body, .bytes = "seg" } });
+    try expectReads("body:\"Seg \"*", term(body, "seg"));
+    try expectReads("level:\"two wo\"*", .{ .prefix = .{ .field = level, .bytes = "two wo" } });
+    try expectReads("body:\"!!\"*", .none);
     // An identifier is the phrase of its parts, which find it whole.
     try expectReads("body:parseSpan", .{ .phrase = .{ .field = body, .terms = &.{ "parse", "span" }, .positions = &.{ 0, 1 } } });
     // Without positions, all of the parts.
@@ -239,7 +249,7 @@ fn treeOf(arena: std.mem.Allocator, s: *shakedown.Source, depth: u8) !Node {
                 t.* = vocabulary[gen.intRange(s, usize, 0, vocabulary.len - 1)];
                 p.* = @intCast(i);
             }
-            break :p .{ .phrase = .{ .field = body, .terms = ts, .positions = ps, .slop = gen.intRange(s, u32, 0, 3) } };
+            break :p .{ .phrase = .{ .field = body, .terms = ts, .positions = ps, .slop = gen.intRange(s, u32, 0, 3), .prefix = gen.boolean(s) } };
         },
         3 => .{ .prefix = .{ .field = ([_]u32{ body, level })[gen.intRange(s, usize, 0, 1)], .bytes = vocabulary[gen.intRange(s, usize, 0, vocabulary.len - 1)] } },
         4 => .{ .range = .{ .field = n_field, .min = gen.intRange(s, u64, 0, 9), .max = gen.intRange(s, u64, 10, 99) } },
@@ -287,7 +297,7 @@ fn print(out: *std.Io.Writer, node: *const Node) !void {
         .phrase => |p| {
             try out.print("{s}:\"", .{schema[p.field].name});
             for (p.terms, 0..) |t, i| try out.print("{s}{s}", .{ if (i > 0) " " else "", t });
-            try out.print("\"~{d}", .{p.slop});
+            try out.print("\"~{d}{s}", .{ p.slop, if (p.prefix) "*" else "" });
         },
         .range => |r| try out.print("n:[{d} TO {d}]", .{ r.min, r.max }),
         .has => |place| try out.print("{s}:*", .{schema[place].name}),

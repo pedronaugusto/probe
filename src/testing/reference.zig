@@ -186,7 +186,7 @@ pub const Snapshot = struct {
                 const freq = try phraseFrequency(gpa, d.values[p.field].text, p);
                 if (freq == 0) return null;
                 var idf: f32 = 0;
-                for (p.terms) |t| idf += bm25.idf(s.docs.len, s.df(p.field, t));
+                for (known(p)) |t| idf += bm25.idf(s.docs.len, s.df(p.field, t));
                 return s.weight(p.field, idf).score(freq, s.length(d, p.field));
             },
             .prefix => |t| switch (d.values[t.field]) {
@@ -252,7 +252,7 @@ pub const Snapshot = struct {
                 const freq = try phraseFrequency(gpa, d.values[p.field].text, p);
                 if (freq == 0) return null;
                 var idf: f64 = 0;
-                for (p.terms) |t| idf += s.idf64(p.field, t);
+                for (known(p)) |t| idf += s.idf64(p.field, t);
                 return s.bm25of(p.field, idf, freq, d);
             },
             .@"and" => |children| {
@@ -334,6 +334,11 @@ pub const Snapshot = struct {
     }
 };
 
+/// The terms of a phrase that are whole.
+fn known(p: Tree.Phrase) []const []const u8 {
+    return p.terms[0 .. p.terms.len - @intFromBool(p.prefix)];
+}
+
 /// A phrase's frequency in a field's tokens by its definition: for each
 /// distinct position of its first term, rising, every chain of positions
 /// tried, the shortest kept.
@@ -344,8 +349,9 @@ pub fn phraseFrequency(gpa: Allocator, tokens: []const Token, p: Tree.Phrase) Al
         gpa.free(lists);
     }
     @memset(lists, .empty);
-    for (p.terms, lists) |term, *list| {
-        for (tokens) |t| if (std.mem.eql(u8, t.term, term)) try list.append(gpa, t.position);
+    for (p.terms, lists, 1..) |term, *list, n| {
+        const start = p.prefix and n == lists.len;
+        for (tokens) |t| if (if (start) std.mem.startsWith(u8, t.term, term) else std.mem.eql(u8, t.term, term)) try list.append(gpa, t.position);
         std.mem.sortUnstable(u32, list.items, {}, std.sort.asc(u32));
     }
     const span = p.positions[p.positions.len - 1] - p.positions[0];

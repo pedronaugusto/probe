@@ -114,7 +114,8 @@ too with `.stored = true`. Any may be a `?T`, for a document that has no value t
 labels, and `labels:*` finds the documents that have one.
 
 A query is read from the query language (`Query.parse`) or built in code (`Query.Builder`):
-terms, phrases with slop, prefixes, regex terms, numeric ranges, and, or, not and boosts. A
+terms, phrases with slop, prefixes, regex terms, numeric ranges, and, or, not and boosts.
+`"segment mer"*` is a phrase whose last word is still being typed. A
 search ranks by BM25 with block-max WAND or sorts by a numeric field, and pages by cursor.
 [The design](docs/design.md) says how it is built and what is left out.
 

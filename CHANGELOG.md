@@ -15,11 +15,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Index(Doc).ValueOf(field)`, the type of one value of a field, and `Schema.Arity`, `Schema.ElementOf`, `Schema.Field.hasColumn` and `Schema.Field.keepsPresence`.
 - `Index(Doc).Reader.find` gives the document of an id as a hit, for `stored`.
 - `Index(Doc).Writer.deleteMatching` deletes every document a query matches and says how many, and `Index(Doc).Writer.deleteAll` deletes them all. `DeleteError` is what the first can fail with.
+- A phrase whose last word is a prefix, for a search as a person types: `"segment mer"*`, or `Index(Doc).Query.Builder.phrasePrefix`. It scores by the words before the last. The last words of a query's phrases expand to `Limits.expansions` terms of a segment together, and `error.TooManyTerms` past it.
 - `Schema.ValueKind`, `Schema.Bounds`, `Schema.fromColumn` and `Schema.Field.hasTerms`.
 
 ### Changed
 
 - `field:*` on a text field was a prefix of nothing, and matched nothing; on a numeric field it was `QueryProblem.wrong_kind`. On a keyword field it expanded every term, and was `error.TooManyTerms` past `Limits.expansions`.
+- `"..."*` was the phrase and, beside it, every document: the phrase alone.
 
 ### Breaking
 

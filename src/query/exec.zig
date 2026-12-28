@@ -10,6 +10,8 @@
 //!   last, on documents every other child matched.
 //! - A phrase is a conjunction of its terms whose documents are then
 //!   checked through their positions (`phrase.zig`).
+//! - A phrase whose last word is a prefix expands it as a prefix, and reads
+//!   those terms only at the documents that hold the words before it.
 //! - A prefix expands through each segment's dictionary, at most
 //!   `Limits.expansions` terms in a segment (`error.TooManyTerms` past
 //!   them, before any is read), into the set of their documents.
@@ -438,6 +440,9 @@ const Run = struct {
     blocks: u32 = 0,
     documents: u32 = 0,
     steps: u32 = 0,
+    /// The terms the last words of the query's phrases expanded to in the
+    /// segment. Each is read by an iterator of its own, all held at once.
+    tails: usize = 0,
 
     fn init(arena: Allocator, io: Io, snapshot: *const Reader, root: *const Node, limits: Limits) Error!Run {
         const stats: Stats = try .of(arena, snapshot);
@@ -454,6 +459,7 @@ const Run = struct {
 
     fn reset(r: *Run) void {
         _ = r.segment_arena.reset(.retain_capacity);
+        r.tails = 0;
     }
 
     /// One more document collected.
@@ -526,7 +532,8 @@ const Stats = struct {
 /// The tree with each term's and phrase's weight in the snapshot.
 const Plan = union(enum) {
     term: struct { term: Tree.Term, weight: bm25.Weight },
-    phrase: struct { phrase: Tree.Phrase, weight: bm25.Weight },
+    /// Its last term, when a prefix, as `prefix` has it `cut`.
+    phrase: struct { phrase: Tree.Phrase, weight: bm25.Weight, cut: bool },
     /// The terms that start with `term`, or `term` alone when it is a longer
     /// prefix `cut` to the longest term.
     prefix: struct { term: Tree.Term, cut: bool },
@@ -557,14 +564,17 @@ fn planOf(arena: Allocator, io: Io, snapshot: *const Reader, stats: *const Stats
         },
         .phrase => |p| {
             const terms = try arena.alloc([]const u8, p.terms.len);
-            // The sum of its terms' idfs, in the phrase's order.
+            // The sum of its terms' idfs, in the phrase's order, but for a
+            // prefix, which is no term.
             var sum: f32 = 0;
-            for (terms, p.terms) |*h, t| {
+            for (terms, p.terms, 1..) |*h, t, n| {
                 h.* = heldAs(snapshot, p.field, t);
+                if (p.prefix and n == terms.len) break;
                 sum += try stats.idf(io, snapshot, p.field, h.*);
             }
-            const held: Tree.Phrase = .{ .field = p.field, .terms = terms, .positions = p.positions, .slop = p.slop };
-            return .{ .phrase = .{ .phrase = held, .weight = stats.weight(schema, p.field, sum) } };
+            var held = p;
+            held.terms = terms;
+            return .{ .phrase = .{ .phrase = held, .weight = stats.weight(schema, p.field, sum), .cut = terms[terms.len - 1].len < p.terms[p.terms.len - 1].len } };
         },
         .prefix => |t| {
             const held = heldAs(snapshot, t.field, t.bytes);
@@ -774,7 +784,7 @@ const Term = struct {
         return if (t.keyword) 1 else t.segment.length(t.place, t.doc.?);
     }
 
-    /// The positions of the document the term stands on, into `out`.
+    /// The positions of the document the term stands on, added to `out`.
     fn positionsOf(t: *Term, gpa: Allocator, out: *std.ArrayList(u32)) Error!void {
         const r = &t.positions.?;
         const freqs = t.reader.blockFreqs();
@@ -790,7 +800,6 @@ const Term = struct {
         while (t.next_place < at) : (t.next_place += 1) try r.document(freqs[t.next_place]);
         try r.document(freqs[at]);
         t.next_place = at + 1;
-        out.clearRetainingCapacity();
         while (try r.next()) |token| try out.append(gpa, token.position);
     }
 };
@@ -801,7 +810,10 @@ const Phrase = struct {
     gpa: Allocator,
     phrase: Tree.Phrase,
     weight: bm25.Weight,
+    /// Its terms, but for a last one that is a prefix: that stands for any
+    /// of `tail`.
     terms: []Term,
+    tail: []Term,
     /// The terms by cost, cheapest first.
     order: []usize,
     lists: []std.ArrayList(u32),
@@ -818,14 +830,23 @@ const Phrase = struct {
         while (true) {
             doc = try p.meet(doc);
             if (doc == done) return done;
-            for (p.terms, p.lists, p.views) |*t, *list, *view| {
+            for (p.terms, p.lists[0..p.terms.len]) |*t, *list| {
+                list.clearRetainingCapacity();
                 try t.positionsOf(p.gpa, list);
-                view.* = list.items;
             }
+            if (p.phrase.prefix) try p.tailOf(doc, &p.lists[p.terms.len]);
+            for (p.lists, p.views) |list, *view| view.* = list.items;
             p.freq = phrase.frequency(p.views, p.phrase.positions, p.phrase.slop, p.cursors);
             if (p.freq > 0) return doc;
             doc += 1;
         }
+    }
+
+    /// The positions in `doc` of every term of the tail, rising, into `out`.
+    fn tailOf(p: *Phrase, doc: u32, out: *std.ArrayList(u32)) Error!void {
+        out.clearRetainingCapacity();
+        for (p.tail) |*t| if (try t.seek(doc) == doc) try t.positionsOf(p.gpa, out);
+        std.mem.sortUnstable(u32, out.items, {}, std.sort.asc(u32));
     }
 
     /// The first document at or past `target` holding every term.
@@ -994,32 +1015,7 @@ fn compileNode(r: *Run, seg: *const segment.read.Segment, plan: *const Plan) Err
             if (!try termOf(r, term, seg, t.term.field, t.term.bytes, t.weight, false)) return .{ .kind = .none };
             return .{ .kind = .{ .term = term } };
         },
-        .phrase => |p| {
-            const terms = try arena.alloc(Term, p.phrase.terms.len);
-            for (p.phrase.terms, terms) |bytes, *t| {
-                if (!try termOf(r, t, seg, p.phrase.field, bytes, p.weight, true)) return .{ .kind = .none };
-            }
-            // The rarest term first; equals by their place.
-            const by_freq = try arena.alloc(sorting.Key, terms.len);
-            for (by_freq, terms, 0..) |*k, *t, i| k.* = .{ t.reader.docFreq(), i };
-            sorting.rising(by_freq);
-            const order = try arena.alloc(usize, terms.len);
-            for (order, by_freq) |*o, k| o.* = @intCast(k[1]);
-            const lists = try arena.alloc(std.ArrayList(u32), terms.len);
-            @memset(lists, .empty);
-            const ph = try arena.create(Phrase);
-            ph.* = .{
-                .gpa = arena,
-                .phrase = p.phrase,
-                .weight = p.weight,
-                .terms = terms,
-                .order = order,
-                .lists = lists,
-                .views = try arena.alloc([]const u32, terms.len),
-                .cursors = try arena.alloc(usize, terms.len),
-            };
-            return .{ .kind = .{ .phrase = ph } };
-        },
+        .phrase => |p| try phraseOf(r, seg, p.phrase, p.weight, p.cut),
         .prefix => |p| try prefixOf(r, seg, p.term, p.cut),
         .regex => |x| try regexOf(r, seg, x.field, x.compiled),
         .range => |range| {
@@ -1082,12 +1078,55 @@ fn compileNode(r: *Run, seg: *const segment.read.Segment, plan: *const Plan) Err
     };
 }
 
+/// The documents of `seg` that hold `p`, each scored by `weight`; its last
+/// term, when a prefix, as `prefixOf` takes it `cut`.
+fn phraseOf(r: *Run, seg: *const segment.read.Segment, p: Tree.Phrase, weight: bm25.Weight, cut: bool) Error!Iter {
+    const arena = r.segment_arena.allocator();
+    const terms = try arena.alloc(Term, p.terms.len - @intFromBool(p.prefix));
+    for (p.terms[0..terms.len], terms) |bytes, *t| {
+        if (!try termOf(r, t, seg, p.field, bytes, weight, true)) return .{ .kind = .none };
+    }
+    const addresses = if (p.prefix) try prefixAddresses(r, seg, .{ .field = p.field, .bytes = p.terms[terms.len] }, cut) else &.{};
+    if (p.prefix and addresses.len == 0) return .{ .kind = .none };
+    r.tails += addresses.len;
+    if (r.tails > r.limits.expansions) return error.TooManyTerms;
+    const tail = try arena.alloc(Term, addresses.len);
+    for (addresses, tail) |address, *t| t.* = termAt(r, seg, p.field, try seg.readerAt(r.io, p.field, address), weight, true);
+    // The rarest term first; equals by their place.
+    const by_freq = try arena.alloc(sorting.Key, terms.len);
+    for (by_freq, terms, 0..) |*k, *t, i| k.* = .{ t.reader.docFreq(), i };
+    sorting.rising(by_freq);
+    const order = try arena.alloc(usize, terms.len);
+    for (order, by_freq) |*o, k| o.* = @intCast(k[1]);
+    const lists = try arena.alloc(std.ArrayList(u32), p.terms.len);
+    @memset(lists, .empty);
+    const ph = try arena.create(Phrase);
+    ph.* = .{
+        .gpa = arena,
+        .phrase = p,
+        .weight = weight,
+        .terms = terms,
+        .tail = tail,
+        .order = order,
+        .lists = lists,
+        .views = try arena.alloc([]const u32, p.terms.len),
+        .cursors = try arena.alloc(usize, p.terms.len),
+    };
+    return .{ .kind = .{ .phrase = ph } };
+}
+
 /// Fills `t` with the term `bytes` of the field at `place` in `seg`, with
 /// its positions when `positioned`; false when the segment holds no such
 /// term there.
 fn termOf(r: *Run, t: *Term, seg: *const segment.read.Segment, place: u32, bytes: []const u8, weight: bm25.Weight, positioned: bool) Error!bool {
     const reader = try seg.term(r.io, place, bytes) orelse return false;
-    t.* = .{
+    t.* = termAt(r, seg, place, reader, weight, positioned);
+    return true;
+}
+
+/// The term of the field at `place` in `seg` that `reader` reads.
+fn termAt(r: *Run, seg: *const segment.read.Segment, place: u32, reader: segment.read.TermReader, weight: bm25.Weight, positioned: bool) Term {
+    return .{
         .run = r,
         .segment = seg,
         .place = place,
@@ -1096,15 +1135,19 @@ fn termOf(r: *Run, t: *Term, seg: *const segment.read.Segment, place: u32, bytes
         .reader = reader.postings,
         .positions = if (positioned) reader.positions else null,
     };
-    return true;
 }
 
-/// The documents of every term of the field at `t.field` in `seg` that
-/// starts with `t.bytes`, or is them when they are a `cut` prefix's: at most
-/// `Limits.expansions` terms.
+/// The documents of every term `prefixAddresses` gives.
 fn prefixOf(r: *Run, seg: *const segment.read.Segment, t: Tree.Term, cut: bool) Error!Iter {
+    return setOf(r, seg, try prefixAddresses(r, seg, t, cut));
+}
+
+/// Every term of the field at `t.field` in `seg` that starts with
+/// `t.bytes`, or is them when they are a `cut` prefix's: at most
+/// `Limits.expansions` terms.
+fn prefixAddresses(r: *Run, seg: *const segment.read.Segment, t: Tree.Term, cut: bool) Error![]const segment.terms.Address {
     const arena = r.segment_arena.allocator();
-    const field = try seg.dictionary.field(t.field) orelse return .{ .kind = .none };
+    const field = try seg.dictionary.field(t.field) orelse return &.{};
     const key = try arena.alloc(u8, r.term_bytes);
     const frames = try arena.alloc(fst.Fst.Frame, key.len + 1);
     // Counted first, so a prefix past the limit reads no postings.
@@ -1117,7 +1160,7 @@ fn prefixOf(r: *Run, seg: *const segment.read.Segment, t: Tree.Term, cut: bool) 
         if (addresses.items.len == r.limits.expansions) return error.TooManyTerms;
         try addresses.append(arena, try field.address(entry.value));
     }
-    return setOf(r, seg, addresses.items);
+    return addresses.items;
 }
 
 /// The documents of the terms at `addresses` in `seg`, as one set.

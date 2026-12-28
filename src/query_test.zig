@@ -135,7 +135,9 @@ fn queryOf(arena: std.mem.Allocator, s: *shakedown.Source, depth: u8) !Node {
                 p.* = at;
                 at += gen.intRange(s, u32, 1, 2);
             }
-            break :p .{ .phrase = .{ .field = body, .terms = ts, .positions = ps, .slop = gen.intRange(s, u32, 0, 3) } };
+            const prefix = len > 1 and gen.intRange(s, u8, 0, 2) == 0;
+            if (prefix) ts[len - 1] = ts[len - 1][0 .. gen.intRange(s, usize, 0, 2) % (ts[len - 1].len + 1)];
+            break :p .{ .phrase = .{ .field = body, .terms = ts, .positions = ps, .slop = gen.intRange(s, u32, 0, 3), .prefix = prefix } };
         },
         6 => switch (gen.intRange(s, u8, 0, 3)) {
             0 => p: {
@@ -431,6 +433,42 @@ test "a prefix past the expansions is TooManyTerms before any postings are read"
     try expect.equal(@as(u64, 1), try exec.count(gpa, io, &r, &root, .{ .expansions = 4 }));
 }
 
+test "a phrase whose last word is a prefix takes any word that starts with it there, and scores by the words before" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var w: Writer = try .open(gpa, io, tmp.dir, &schema, .{ .durability = .none });
+    defer w.deinit(io);
+    const texts = [_][]const u8{ "segment merge", "segment merging segment mesh", "merge segment", "segment of merges", "segment" };
+    for (texts, 0..) |t, d| try add(&w, .{ .id = d, .body = t, .title = "", .tag = "a", .n = 0 }, d, false);
+    _ = try w.commit(io);
+    var r = try Reader.open(gpa, io, tmp.dir, &schema, .{});
+    defer r.deinit();
+    const p: Tree.Phrase = .{ .field = body, .terms = &.{ "segment", "me" }, .positions = &.{ 0, 1 }, .prefix = true };
+    const root: Node = .{ .phrase = p };
+    const hits = try exec.search(gpa, io, &r, &root, .{});
+    defer gpa.free(hits);
+    // Twice in the second document, once in the first.
+    try expect.equal(@as(usize, 2), hits.len);
+    // BM25 by its formula: "segment" is in all 5 documents, 12 words long
+    // together, and body's k1 is 0.9 and its b 0.4.
+    const idf = @log(1.0 + 0.5 / 5.5);
+    for (hits, [_]u32{ 1, 0 }, [_]f64{ 2, 1 }, [_]f64{ 4, 2 }) |h, doc, freq, length| {
+        try expect.equal(doc, h.doc);
+        const want = idf * freq / (freq + 0.9 * (1 - 0.4 + 0.4 * length / (12.0 / 5.0)));
+        try testing.expect(@abs(want - h.score) <= 1e-5 * want);
+    }
+    // One word between them, and the prefix takes it within a slop of 1.
+    var loose = p;
+    loose.slop = 1;
+    try expect.equal(@as(u64, 3), try exec.count(gpa, io, &r, &.{ .phrase = loose }, .{}));
+    // merge, merges, merging, mesh: one phrase's, and two phrases' together.
+    try expect.equal(@as(u64, 2), try exec.count(gpa, io, &r, &root, .{ .expansions = 4 }));
+    try expect.failure(error.TooManyTerms, exec.count(gpa, io, &r, &root, .{ .expansions = 3 }));
+    try expect.equal(@as(u64, 2), try exec.count(gpa, io, &r, &.{ .@"or" = &.{ root, root } }, .{ .expansions = 8 }));
+    try expect.failure(error.TooManyTerms, exec.count(gpa, io, &r, &.{ .@"or" = &.{ root, root } }, .{ .expansions = 7 }));
+}
+
 test "a search canceled as it walks a segment's terms for a pattern stops there" {
     const gpa = testing.allocator;
     var tmp = testing.tmpDir(.{ .iterate = true });
@@ -469,6 +507,7 @@ test "a query outside its schema or limits is refused" {
     try expect.failure(error.Invalid, Tree.check(&.{ .term = .{ .field = 9, .bytes = "a" } }, &schema, limits));
     try expect.failure(error.Invalid, Tree.check(&.{ .phrase = .{ .field = title, .terms = &.{"a"}, .positions = &.{0} } }, &schema, limits));
     try expect.failure(error.Invalid, Tree.check(&.{ .phrase = .{ .field = body, .terms = &.{ "a", "b" }, .positions = &.{ 1, 1 } } }, &schema, limits));
+    try expect.failure(error.Invalid, Tree.check(&.{ .phrase = .{ .field = body, .terms = &.{"a"}, .positions = &.{0}, .prefix = true } }, &schema, limits));
     try expect.failure(error.Invalid, Tree.check(&.{ .range = .{ .field = tag, .min = 0, .max = 1 } }, &schema, limits));
     try expect.failure(error.Invalid, Tree.check(&.{ .boost = .{ .node = &ok, .by = std.math.nan(f32) } }, &schema, limits));
     try expect.failure(error.TooManyClauses, Tree.check(&.{ .@"or" = &.{ ok, ok, ok } }, &schema, limits));
@@ -647,7 +686,7 @@ fn phraseOf(arena: std.mem.Allocator, s: *shakedown.Source) !Node {
         t.* = termOf(s);
         p.* = @intCast(i);
     }
-    return .{ .phrase = .{ .field = body, .terms = ts, .positions = ps, .slop = gen.intRange(s, u32, 0, 12) } };
+    return .{ .phrase = .{ .field = body, .terms = ts, .positions = ps, .slop = gen.intRange(s, u32, 0, 12), .prefix = gen.boolean(s) } };
 }
 
 fn damagedSegment(_: void, case: *shakedown.Case) anyerror!void {

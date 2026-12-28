@@ -18,7 +18,8 @@ id_bytes: u32 = 4096,
 /// under. An index records it and is opened with the same
 /// (`error.SchemaMismatch` otherwise).
 term_bytes: u16 = 255,
-/// The most terms of a segment a prefix or a regex expands to
+/// The most terms of a segment a prefix or a regex expands to, and the
+/// most the last words of a query's phrases do together
 /// (`error.TooManyTerms` past it).
 expansions: u32 = 1024,
 /// The most clauses a query holds (`error.TooManyClauses`), each term of a

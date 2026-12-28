@@ -16,7 +16,10 @@
 //!   as they are. The tree holds each term whole, and a search cuts it as
 //!   the index it reads cut its own.
 //! - `"..."` is a phrase, `"..."~2` one with slop 2; on a keyword field the
-//!   quoted bytes are one term.
+//!   quoted bytes are one term. `"segment mer"*` is a phrase whose last word
+//!   is a prefix, with a slop as `"segment mer"~2*`; of one word, or on a
+//!   keyword field, it is that prefix. A last word with anything after it
+//!   inside the quotes, a blank as well, is finished, and no prefix.
 //! - `word*` is a prefix: on a text field one word, case-folded; on a
 //!   keyword field the bytes as they are.
 //! - `/pattern/` is a regex term query (Lucene's): the documents holding a
@@ -408,18 +411,18 @@ const Parser = struct {
     }
 
     /// A word with no field: in any default field.
-    fn anyDefault(p: *Parser, w: Word, at: usize, slop: ?u32) Error!?Node {
+    fn anyDefault(p: *Parser, w: Word, at: usize, phrase: ?As) Error!?Node {
         var children: std.ArrayList(Node) = .empty;
         var took: usize = 0;
         for (p.defaults) |place| {
             const f = p.schema[place];
             // A phrase searches the default fields that can hold one.
-            if (slop != null and f.kind == .text and !f.positions) continue;
+            if (phrase != null and f.kind == .text and !f.positions) continue;
             took += 1;
-            const n = if (slop) |s| try p.phraseOf(place, w.bytes, s, at) else try p.valueIn(place, w, at);
+            const n = if (phrase) |as| try p.phraseOf(place, w.bytes, as, at) else try p.valueIn(place, w, at);
             if (n) |one| try children.append(p.arena, one);
         }
-        if (slop != null and took == 0 and p.defaults.len > 0) return p.fail(at, .wrong_kind, error.Invalid);
+        if (phrase != null and took == 0 and p.defaults.len > 0) return p.fail(at, .wrong_kind, error.Invalid);
         return p.joined(.@"or", children.items);
     }
 
@@ -447,21 +450,27 @@ const Parser = struct {
                     if (folded.len == 0) return null;
                     return try p.node(.{ .prefix = .{ .field = place, .bytes = try p.arena.dupe(u8, folded) } });
                 }
-                return p.analyzed(place, w.bytes, 0, f.positions);
+                return p.analyzed(place, w.bytes, if (f.positions) .{} else null);
             },
         }
     }
 
+    /// How a phrase is read: its slop, and whether its last word is a prefix.
+    const As = struct { slop: u32 = 0, prefix: bool = false };
+
     /// The clause of `text` analyzed as the field at `place` analyzes: one
-    /// term, or the phrase of several when `as_phrase`, else all of them.
-    /// Each term is a clause, counted before it is kept.
-    fn analyzed(p: *Parser, place: u32, text: []const u8, slop: u32, as_phrase: bool) Error!?Node {
+    /// term, or the phrase of several as `phrase` says, or all of them when
+    /// it is null. Each term is a clause, counted before it is kept.
+    fn analyzed(p: *Parser, place: u32, text: []const u8, phrase: ?As) Error!?Node {
         var terms: std.ArrayList([]const u8) = .empty;
         var positions: std.ArrayList(u32) = .empty;
+        // Where the last word ends in the text.
+        var end: usize = 0;
         switch (p.schema[place].analysis) {
             inline else => |analysis| {
                 var tokens: Pipeline.Of(analysis) = .init(text, p.term);
                 while (tokens.next()) |t| {
+                    end = @max(end, t.end);
                     // A whole word kept beside its parts shares its first
                     // part's position: the parts find it.
                     if (positions.items.len > 0 and positions.items[positions.items.len - 1] == t.position) {
@@ -474,12 +483,16 @@ const Parser = struct {
                 }
             },
         }
+        const prefix = phrase != null and phrase.?.prefix and end == text.len;
         switch (terms.items.len) {
             0 => return null,
-            1 => return .{ .term = .{ .field = place, .bytes = terms.items[0] } },
+            1 => {
+                const one: Tree.Term = .{ .field = place, .bytes = terms.items[0] };
+                return if (prefix) .{ .prefix = one } else .{ .term = one };
+            },
             else => {},
         }
-        if (as_phrase) return .{ .phrase = .{ .field = place, .terms = terms.items, .positions = positions.items, .slop = slop } };
+        if (phrase) |as| return .{ .phrase = .{ .field = place, .terms = terms.items, .positions = positions.items, .slop = as.slop, .prefix = prefix } };
         const children = try p.arena.alloc(Node, terms.items.len);
         for (children, terms.items) |*c, t| c.* = .{ .term = .{ .field = place, .bytes = t } };
         return try p.node(.{ .@"and" = children });
@@ -504,24 +517,31 @@ const Parser = struct {
             p.at += 1;
         }
         p.at += 1;
-        var slop: u32 = 0;
+        var as: As = .{};
         if (p.at < p.text.len and p.text[p.at] == '~') {
             p.at += 1;
             const start = p.at;
             while (p.at < p.text.len and std.ascii.isDigit(p.text[p.at])) p.at += 1;
-            slop = std.fmt.parseInt(u32, p.text[start..p.at], 10) catch return p.fail(start, .bad_number, error.Invalid);
+            as.slop = std.fmt.parseInt(u32, p.text[start..p.at], 10) catch return p.fail(start, .bad_number, error.Invalid);
+        }
+        if (p.at < p.text.len and p.text[p.at] == '*' and p.endsWord(p.at + 1)) {
+            p.at += 1;
+            as.prefix = true;
         }
         const w: Word = .{ .bytes = out.items, .prefix = false, .escaped = false };
-        if (scope) |place| return p.phraseOf(place, w.bytes, slop, open);
-        return p.anyDefault(w, open, slop);
+        if (scope) |place| return p.phraseOf(place, w.bytes, as, open);
+        return p.anyDefault(w, open, as);
     }
 
-    fn phraseOf(p: *Parser, place: u32, text: []const u8, slop: u32, at: usize) Error!?Node {
+    fn phraseOf(p: *Parser, place: u32, text: []const u8, as: As, at: usize) Error!?Node {
         const f = p.schema[place];
         return switch (f.kind) {
             .numeric, .stored => p.fail(at, .wrong_kind, error.Invalid),
-            .keyword => try p.node(.{ .term = .{ .field = place, .bytes = text } }),
-            .text => if (!f.positions) p.fail(at, .wrong_kind, error.Invalid) else p.analyzed(place, text, slop, true),
+            .keyword => k: {
+                const t: Tree.Term = .{ .field = place, .bytes = text };
+                break :k try p.node(if (as.prefix) .{ .prefix = t } else .{ .term = t });
+            },
+            .text => if (!f.positions) p.fail(at, .wrong_kind, error.Invalid) else p.analyzed(place, text, as),
         };
     }
 
@@ -654,10 +674,11 @@ pub fn patternClause(arena: *std.heap.ArenaAllocator, schema: []const Schema.Fie
     return p.patternOf(place, p.text, 0);
 }
 
-/// What `parse` builds for a quoted phrase in the field at `place`.
-pub fn phraseClause(arena: *std.heap.ArenaAllocator, schema: []const Schema.Field, limits: Limits, place: u32, text: []const u8, slop: u32) Error!?Node {
+/// What `parse` builds for a quoted phrase in the field at `place`, its last
+/// word a prefix when `prefix`.
+pub fn phraseClause(arena: *std.heap.ArenaAllocator, schema: []const Schema.Field, limits: Limits, place: u32, text: []const u8, slop: u32, prefix: bool) Error!?Node {
     var p = try builder(arena, schema, limits, text);
-    return p.phraseOf(place, p.text, slop, 0);
+    return p.phraseOf(place, p.text, .{ .slop = slop, .prefix = prefix }, 0);
 }
 
 /// A parser that builds clauses of a copy of `text` on `arena`, as `parse`

@@ -149,7 +149,8 @@ positions; prefixes expand through each segment's FST up to `Limits.expansions` 
 Deleted documents are dropped as hits are collected.
 
 **A phrase whose last word is a prefix** expands that word like a prefix, then checks it only in the
-documents that hold the words before it, its terms' positions merged. It scores by the words given whole.
+documents that hold the words before it, its terms' positions merged. It scores by the words given whole. Every term it expands to keeps a place in its
+postings while the query runs, so the phrases of a query share one `Limits.expansions`.
 
 **Fuzzy terms.** A fuzzy term matches the terms within 1 or 2 edits of it, an edit being a code point
 added, dropped, changed or swapped with the next. The walk of the dictionary keeps a row of the edit table
