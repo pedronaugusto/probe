@@ -82,7 +82,12 @@ fn schemaOf(s: *shakedown.Source, out: *[max_fields]Schema.Field) []Schema.Field
             .positions = keeps,
             .offsets = keeps and gen.boolean(s),
             .analysis = gen.enumValue(s, Schema.Analysis),
-            .stored = gen.boolean(s),
+            .stored = kind == .stored or gen.boolean(s),
+            .value = switch (kind) {
+                .text, .keyword => .bytes,
+                .numeric => .unsigned,
+                .stored => if (gen.boolean(s)) .bytes else .unsigned,
+            },
         };
     }
     return out[0..n];
@@ -136,6 +141,7 @@ fn againstModel(setting: Setting, case: *shakedown.Case) anyerror!void {
                     model.numbers[place][doc] = if (gen.boolean(s)) gen.int(s, u64) else gen.intRange(s, u64, 0, 50);
                     values[place] = .{ .numeric = model.numbers[place][doc] };
                 },
+                .stored => values[place] = .{ .stored = if (f.value == .bytes) .{ .bytes = textOf(s, &texts[place]) } else .{ .numeric = gen.int(s, u64) } },
             }
         }
         var kept: usize = 0;
@@ -144,6 +150,10 @@ fn againstModel(setting: Setting, case: *shakedown.Case) anyerror!void {
             model.kept[doc][kept] = switch (v) {
                 .text, .keyword => |bytes| .{ .bytes = try model.arena.allocator().dupe(u8, bytes) },
                 .numeric => |number| .{ .numeric = number },
+                .stored => |v2| switch (v2) {
+                    .bytes => |bytes| .{ .bytes = try model.arena.allocator().dupe(u8, bytes) },
+                    .numeric => v2,
+                },
             };
             kept += 1;
         }

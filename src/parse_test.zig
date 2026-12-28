@@ -24,9 +24,12 @@ const schema = [_]Schema.Field{
     .{ .name = "body", .kind = .text, .positions = true, .analysis = .words_and_identifiers },
     .{ .name = "title", .kind = .text },
     .{ .name = "level", .kind = .keyword },
-    .{ .name = "n", .kind = .numeric },
-    .{ .name = "at", .kind = .numeric, .signed = true },
+    .{ .name = "n", .kind = .numeric, .value = .unsigned },
+    .{ .name = "at", .kind = .numeric, .value = .signed },
     .{ .name = "path", .kind = .keyword },
+    .{ .name = "price", .kind = .numeric, .value = .float },
+    .{ .name = "open", .kind = .numeric, .value = .boolean },
+    .{ .name = "url", .kind = .stored, .stored = true },
 };
 const body = 0;
 const title = 1;
@@ -34,6 +37,8 @@ const level = 2;
 const n_field = 3;
 const at_field = 4;
 const path = 5;
+const price = 6;
+const open = 7;
 
 fn read(text: []const u8, options: parse.Options) parse.Error!Tree {
     return parse.parse(testing.allocator, &schema, .init(text), options);
@@ -120,6 +125,34 @@ test "each form of the language reads as its tree" {
     // A letter that folds to nothing: a word of it alone, and its prefix.
     for ([_][]const u8{ "body:\u{3164}", "body:\u{3164}*", "body:\u{115F}*", "-body:\u{3164}*" }) |text| try expectReads(text, .none);
     try expectReads("body:\u{3164}* body:alpha", term(body, "alpha"));
+}
+
+fn range(field: u32, bounds: Schema.Bounds) Node {
+    return .{ .range = .{ .field = field, .min = bounds.min, .max = bounds.max } };
+}
+
+test "a float field takes decimals, and a boolean one true or false" {
+    const of = Schema.Bounds.of;
+    try expectReads("price:1.5", range(price, of(f64, 1.5, 1.5).?));
+    try expectReads("price:-2.5e3", range(price, of(f64, -2500, -2500).?));
+    try expectReads("price:[-1.25 TO 1e+2]", range(price, of(f64, -1.25, 100).?));
+    try expectReads("price:[* TO .5]", range(price, of(f64, null, 0.5).?));
+    try expectReads("price:[* TO *]", range(price, .open(.float)));
+    try expectReads("open:true", range(open, of(bool, true, true).?));
+    try expectReads("open:[false TO true]", range(open, of(bool, false, true).?));
+    for ([_][]const u8{ "price:nan", "price:inf", "price:-inf", "price:1e999", "price:1_000", "price:0x10", "price:1.2.3", "price:." }) |text| {
+        try expectFails(text, error.Invalid, 6, .bad_number);
+    }
+    for ([_][]const u8{ "open:yes", "open:TRUE", "open:1" }) |text| try expectFails(text, error.Invalid, 5, .bad_number);
+}
+
+test "a field that is only stored takes no clause" {
+    for ([_][]const u8{ "url:a", "url:a*", "url:\"a\"", "url:/a/", "url:[1 TO 2]" }) |text| try expectFails(text, error.Invalid, 4, .wrong_kind);
+    try expect.failure(error.Invalid, read("a", .{ .fields = &.{"url"} }));
+    const limits: Limits = .{};
+    for ([_]Node{ term(8, "a"), .{ .prefix = .{ .field = 8, .bytes = "a" } }, range(8, .{ .min = 0, .max = 1 }) }) |node| {
+        try expect.failure(error.Invalid, Tree.check(&node, &schema, limits));
+    }
 }
 
 fn expectFails(text: []const u8, err: parse.Error, offset: usize, problem: parse.Problem) !void {

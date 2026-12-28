@@ -408,38 +408,67 @@ test "an index that does not open says why, and on which file" {
     try testing.expectEqualStrings(name, d.file().?);
 }
 
-test "a format 1 index is VersionTooOld" {
-    var tmp = testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    const name = "manifest.0000000000000001";
-    try tmp.dir.writeFile(io, .{ .sub_path = name, .data =
-        \\{
-        \\  "format": 1,
-        \\  "generation": 1,
-        \\  "next_segment": 0,
-        \\  "term_bytes": 255,
-        \\  "fields": [
-        \\    {
-        \\      "name": "level",
-        \\      "kind": "keyword",
-        \\      "positions": false,
-        \\      "offsets": false,
-        \\      "analysis": "words",
-        \\      "stored": false,
-        \\      "signed": false
-        \\    }
-        \\  ],
-        \\  "segments": []
-        \\}
-        \\
-    });
-    const Others = probe.Index(Other);
-    var d: probe.OpenDiagnostics = .{};
-    try expect.failure(error.VersionTooOld, Others.openReader(testing.allocator, io, tmp.dir, .{ .diagnostics = &d }));
-    try testing.expectEqualStrings(name, d.file().?);
-    d = .{};
-    try expect.failure(error.VersionTooOld, Others.openWriter(testing.allocator, io, tmp.dir, .{ .diagnostics = &d }));
-    try testing.expectEqualStrings(name, d.file().?);
+/// The manifests of an index of `Other` as the formats before this one wrote
+/// them, before format 2 and in it.
+const older = [_][]const u8{
+    \\{
+    \\  "format": 1,
+    \\  "generation": 1,
+    \\  "next_segment": 0,
+    \\  "term_bytes": 255,
+    \\  "fields": [
+    \\    {
+    \\      "name": "level",
+    \\      "kind": "keyword",
+    \\      "positions": false,
+    \\      "offsets": false,
+    \\      "analysis": "words",
+    \\      "stored": false,
+    \\      "signed": false
+    \\    }
+    \\  ],
+    \\  "segments": []
+    \\}
+    \\
+    ,
+    \\{
+    \\  "format": 2,
+    \\  "generation": 1,
+    \\  "next_segment": 0,
+    \\  "term_bytes": 255,
+    \\  "document_bytes": 16777216,
+    \\  "id": "integer",
+    \\  "fields": [
+    \\    {
+    \\      "name": "level",
+    \\      "kind": "keyword",
+    \\      "positions": false,
+    \\      "offsets": false,
+    \\      "analysis": "words",
+    \\      "stored": false,
+    \\      "signed": false
+    \\    }
+    \\  ],
+    \\  "segments": []
+    \\}
+    \\
+    ,
+};
+
+test "an index of a format before this one is VersionTooOld" {
+    for (older) |manifest| {
+        var tmp = testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        const name = "manifest.0000000000000001";
+        try tmp.dir.writeFile(io, .{ .sub_path = name, .data = manifest });
+        const Others = probe.Index(Other);
+        var d: probe.OpenDiagnostics = .{};
+        try expect.failure(error.VersionTooOld, Others.openReader(testing.allocator, io, tmp.dir, .{ .diagnostics = &d }));
+        try testing.expectEqualStrings(name, d.file().?);
+        d = .{};
+        try expect.failure(error.VersionTooOld, Others.openWriter(testing.allocator, io, tmp.dir, .{ .diagnostics = &d }));
+        try testing.expectEqualStrings(name, d.file().?);
+    }
 }
 
 test "a document whose text passes the limit is refused before it is analyzed" {
@@ -778,4 +807,110 @@ test "an aegis instant is a numeric field: ranged in its own type, sorted by, re
     defer arena.deinit();
     const stored = try r.stored(io, hits.hits[0], arena.allocator());
     try expect.equal(@as(i64, -1), stored.at.raw());
+}
+
+/// A document with a number of each kind, and fields that only come back.
+const Offer = struct {
+    seq: u64,
+    price: f64,
+    open: bool,
+    title: []const u8,
+    url: []const u8,
+    seen: i64,
+    weight: f64,
+    checked: bool,
+
+    pub const probe = .{ .id = .seq, .fields = .{
+        .price = .{ .numeric = .{ .stored = true } },
+        .open = .{ .numeric = .{} },
+        .title = .{ .text = .{} },
+        .url = .{ .stored = .{} },
+        .seen = .{ .stored = .{} },
+        .weight = .{ .stored = .{} },
+        .checked = .{ .stored = .{} },
+    } };
+};
+
+const Offers = probe.Index(Offer);
+
+/// Each price beside its id; two zeros and a NaN among them.
+const prices = [_]f64{ -2.5, -0.0, 0.0, 1e-300, 19.99, std.math.inf(f64), std.math.nan(f64), -std.math.inf(f64) };
+
+fn offered(dir: std.Io.Dir) !*Offers.Writer {
+    const w = try Offers.openWriter(testing.allocator, io, dir, .{ .durability = .none });
+    errdefer w.deinit(io);
+    for (prices, 0..) |price, i| try w.add(io, .{ .seq = i, .price = price, .open = i % 2 == 0, .title = "offer", .url = "https://a.example/?q=1", .seen = -7, .weight = -price, .checked = i % 3 == 0 });
+    _ = try w.commit(io);
+    return w;
+}
+
+fn offersOf(r: *Offers.Reader, clause_text: []const u8, options: Offers.SearchOptions, out: *[prices.len]u64) ![]const u64 {
+    var q = try Offers.Query.parse(testing.allocator, clause_text, .{});
+    defer q.deinit();
+    var hits = try r.search(io, &q, options);
+    defer hits.deinit();
+    for (hits.hits, out[0..hits.hits.len]) |h, *o| o.* = h.id.raw();
+    return out[0..hits.hits.len];
+}
+
+test "floats and booleans are searched by range and sorted, a NaN in no range" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const w = try offered(tmp.dir);
+    defer w.deinit(io);
+    const r = try w.reader();
+    defer r.deinit();
+    var out: [prices.len]u64 = undefined;
+    // Either zero is at a bound of zero, whichever was written.
+    try expect.equalSlices(u64, &.{ 1, 2 }, try offersOf(r, "price:0", .{}, &out));
+    try expect.equalSlices(u64, &.{ 1, 2 }, try offersOf(r, "price:-0.0", .{}, &out));
+    try expect.equalSlices(u64, &.{ 1, 2, 3, 4, 5 }, try offersOf(r, "price:[-0 TO *]", .{}, &out));
+    try expect.equalSlices(u64, &.{ 0, 1, 2, 7 }, try offersOf(r, "price:[* TO 0]", .{}, &out));
+    try expect.equalSlices(u64, &.{ 0, 1, 2, 3, 4, 5, 7 }, try offersOf(r, "price:[* TO *]", .{}, &out));
+    try expect.equalSlices(u64, &.{ 0, 2, 4, 6 }, try offersOf(r, "open:true", .{}, &out));
+    try expect.equalSlices(u64, &.{ 7, 0, 1, 2, 3, 4, 5, 6 }, try offersOf(r, "*", .{ .sort = .{ .field = .{ .by = .price } } }, &out));
+    // Built in code, a range beside a NaN matches nothing.
+    for ([_][2]?f64{ .{ std.math.nan(f64), null }, .{ null, std.math.nan(f64) } }) |bounds| {
+        var b: Offers.Query.Builder = .init(testing.allocator);
+        defer b.deinit();
+        var q = try b.build(b.range(.price, bounds[0], bounds[1]));
+        defer q.deinit();
+        try expect.equal(@as(u64, 0), try r.count(io, &q));
+    }
+}
+
+test "a field only stored comes back as it was given, to the bit" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const w = try offered(tmp.dir);
+    defer w.deinit(io);
+    const r = try w.reader();
+    defer r.deinit();
+    var q = try Offers.Query.parse(testing.allocator, "*", .{});
+    defer q.deinit();
+    var hits = try r.search(io, &q, .{});
+    defer hits.deinit();
+    try expect.equal(prices.len, hits.hits.len);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for (hits.hits, prices, 0..) |hit, price, i| {
+        const s = try r.stored(io, hit, arena.allocator());
+        try expect.equal(@as(u64, @bitCast(price)), @as(u64, @bitCast(s.price)));
+        try expect.equal(@as(u64, @bitCast(-price)), @as(u64, @bitCast(s.weight)));
+        try testing.expectEqualStrings("https://a.example/?q=1", s.url);
+        try expect.equal(@as(i64, -7), s.seen);
+        try expect.equal(i % 3 == 0, s.checked);
+        try testing.expect(!@hasField(Offers.Stored, "open"));
+    }
+}
+
+test "the bytes of a field only stored count in what a document holds" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const w = try Offers.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none, .limits = .{ .document_bytes = 8 } });
+    defer w.deinit(io);
+    var offer: Offer = .{ .seq = 1, .price = 1, .open = true, .title = "four", .url = "12345", .seen = 0, .weight = 0, .checked = false };
+    try expect.failure(error.FieldTooLong, w.add(io, offer));
+    offer.url = "1234";
+    try w.add(io, offer);
 }

@@ -27,7 +27,8 @@
 //!   compile is `invalid_pattern`.
 //! - `field:[a TO b]` is a numeric range, both bounds included, either `*`
 //!   for no bound; `field:5` the one value. A number is an integer, negative
-//!   only on a signed field.
+//!   only on a signed field; on a field of floats a decimal, `-2.5e3`; on one
+//!   of booleans `true` or `false`.
 //! - `*` alone (or `*:*`) matches every document; `^2.5` after a clause boosts it.
 //! - `\` takes the next byte as it is, so `\:`, `\*` and `\"` are plain.
 //!
@@ -69,9 +70,10 @@ pub const Problem = enum {
     unknown_field,
     /// A clause the field does not take: a phrase on a text field without
     /// positions, a word or prefix on a numeric field, a range on one that
-    /// is not numeric.
+    /// is not numeric, anything on one that is only stored.
     wrong_kind,
-    /// A number that does not read, or does not fit the field.
+    /// A number, or a `true` or `false`, that does not read, or does not
+    /// fit the field.
     bad_number,
     /// A prefix of more than one word on a text field.
     prefix_words,
@@ -170,7 +172,7 @@ const Parser = struct {
         if (names) |list| {
             for (list) |name| {
                 const place = p.placeOf(name) orelse return p.fail(0, .unknown_field, error.Invalid);
-                if (p.schema[place].kind == .numeric) return p.fail(0, .wrong_kind, error.Invalid);
+                if (!p.schema[place].hasTerms()) return p.fail(0, .wrong_kind, error.Invalid);
                 try out.append(p.arena, place);
             }
         } else for (p.schema, 0..) |f, place| {
@@ -413,9 +415,10 @@ const Parser = struct {
         switch (f.kind) {
             .numeric => {
                 if (w.prefix) return p.fail(at, .wrong_kind, error.Invalid);
-                const v = try p.number(place, w.bytes, at);
-                return try p.node(.{ .range = .{ .field = place, .min = v, .max = v } });
+                const one = try p.number(place, w.bytes, at);
+                return try p.node(.{ .range = .{ .field = place, .min = one.min, .max = one.max } });
             },
+            .stored => return p.fail(at, .wrong_kind, error.Invalid),
             .keyword => {
                 const t: Tree.Term = .{ .field = place, .bytes = w.bytes };
                 return try p.node(if (w.prefix) .{ .prefix = t } else .{ .term = t });
@@ -502,7 +505,7 @@ const Parser = struct {
     fn phraseOf(p: *Parser, place: u32, text: []const u8, slop: u32, at: usize) Error!?Node {
         const f = p.schema[place];
         return switch (f.kind) {
-            .numeric => p.fail(at, .wrong_kind, error.Invalid),
+            .numeric, .stored => p.fail(at, .wrong_kind, error.Invalid),
             .keyword => try p.node(.{ .term = .{ .field = place, .bytes = text } }),
             .text => if (!f.positions) p.fail(at, .wrong_kind, error.Invalid) else p.analyzed(place, text, slop, true),
         };
@@ -532,7 +535,6 @@ const Parser = struct {
         if (scope) |place| return p.patternOf(place, out.items, open);
         var children: std.ArrayList(Node) = .empty;
         for (p.defaults) |place| {
-            if (p.schema[place].kind == .numeric) continue;
             if (try p.patternOf(place, out.items, open)) |n| try children.append(p.arena, n);
         }
         return p.joined(.@"or", children.items);
@@ -540,9 +542,9 @@ const Parser = struct {
 
     /// `pattern`'s regex term query in the field at `place`.
     fn patternOf(p: *Parser, place: u32, text: []const u8, at: usize) Error!?Node {
-        const kind = p.schema[place].kind;
-        if (kind == .numeric) return p.fail(at, .wrong_kind, error.Invalid);
-        const fold = kind == .text;
+        const f = p.schema[place];
+        if (!f.hasTerms()) return p.fail(at, .wrong_kind, error.Invalid);
+        const fold = f.kind == .text;
         const prepared = pattern.prepare(p.arena, p.gpa, text, fold) catch |err| switch (err) {
             error.Invalid => return p.fail(at, .invalid_pattern, error.Invalid),
             error.OutOfMemory => return error.OutOfMemory,
@@ -558,12 +560,12 @@ const Parser = struct {
         if (p.schema[place].kind != .numeric) return p.fail(open, .wrong_kind, error.Invalid);
         p.at += 1;
         p.skipSpace();
-        const min = try p.bound(place, 0);
+        const min = (try p.bound(place)).min;
         p.skipSpace();
         if (!p.keyword("TO")) return p.fail(p.at, if (p.at == p.text.len) .unclosed_range else .unexpected, error.Invalid);
         p.at += 2;
         p.skipSpace();
-        const max = try p.bound(place, std.math.maxInt(u64));
+        const max = (try p.bound(place)).max;
         p.skipSpace();
         if (p.at == p.text.len) return p.fail(open, .unclosed_range, error.Invalid);
         if (p.text[p.at] != ']') return p.fail(p.at, .unexpected, error.Invalid);
@@ -571,25 +573,54 @@ const Parser = struct {
         return try p.node(.{ .range = .{ .field = place, .min = min, .max = max } });
     }
 
-    /// A range's bound: `*` for `open`, else a number.
-    fn bound(p: *Parser, place: u32, open: u64) Error!u64 {
+    /// A range's bound: `*` for none, else a number.
+    fn bound(p: *Parser, place: u32) Error!Schema.Bounds {
         if (p.at == p.text.len) return p.fail(p.at, .unclosed_range, error.Invalid);
+        const kind = p.schema[place].value;
         if (p.text[p.at] == '*') {
             p.at += 1;
-            return open;
+            return .open(kind);
         }
         const start = p.at;
-        while (p.at < p.text.len and (std.ascii.isDigit(p.text[p.at]) or (p.at == start and p.text[p.at] == '-'))) p.at += 1;
+        while (p.at < p.text.len and inNumber(kind, p.text[p.at], p.at == start)) p.at += 1;
         return p.number(place, p.text[start..p.at], start);
     }
 
-    /// `text` as the column value of the numeric field at `place`.
-    fn number(p: *Parser, place: u32, text: []const u8, at: usize) Error!u64 {
-        if (p.schema[place].signed) {
-            const v = std.fmt.parseInt(i64, text, 10) catch return p.fail(at, .bad_number, error.Invalid);
-            return Schema.columnValue(v);
+    /// Whether `c` may stand in a number of `kind`, at its start if `first`.
+    fn inNumber(kind: Schema.ValueKind, c: u8, first: bool) bool {
+        return switch (kind) {
+            .unsigned, .signed => std.ascii.isDigit(c) or (first and c == '-'),
+            .float => std.ascii.isDigit(c) or std.mem.findScalar(u8, "+-.eE", c) != null,
+            .boolean => std.ascii.isAlphabetic(c),
+            .bytes => false,
+        };
+    }
+
+    /// The column values of the numeric field at `place` that `text` says:
+    /// one, or a float zero's two.
+    fn number(p: *Parser, place: u32, text: []const u8, at: usize) Error!Schema.Bounds {
+        switch (p.schema[place].value) {
+            .unsigned => {
+                const v = std.fmt.parseInt(u64, text, 10) catch return p.fail(at, .bad_number, error.Invalid);
+                return .{ .min = v, .max = v };
+            },
+            .signed => {
+                const v = std.fmt.parseInt(i64, text, 10) catch return p.fail(at, .bad_number, error.Invalid);
+                return .{ .min = Schema.columnValue(v), .max = Schema.columnValue(v) };
+            },
+            .float => {
+                // A decimal only: no name of an infinity or a NaN.
+                for (text, 0..) |c, i| if (!inNumber(.float, c, i == 0)) return p.fail(at, .bad_number, error.Invalid);
+                const v = std.fmt.parseFloat(f64, text) catch return p.fail(at, .bad_number, error.Invalid);
+                if (!std.math.isFinite(v)) return p.fail(at, .bad_number, error.Invalid);
+                return Schema.Bounds.of(f64, v, v) orelse p.fail(at, .bad_number, error.Invalid);
+            },
+            .boolean => {
+                const v = if (std.mem.eql(u8, text, "true")) true else if (std.mem.eql(u8, text, "false")) false else return p.fail(at, .bad_number, error.Invalid);
+                return .{ .min = Schema.columnValue(v), .max = Schema.columnValue(v) };
+            },
+            .bytes => aegis.assert.never("a numeric field's values are numbers"),
         }
-        return std.fmt.parseInt(u64, text, 10) catch p.fail(at, .bad_number, error.Invalid);
     }
 };
 

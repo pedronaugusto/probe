@@ -38,7 +38,7 @@ const schema = [_]Schema.Field{
     .{ .name = "body", .kind = .text, .positions = true, .analysis = .words_and_identifiers, .bm25 = .{ .k1 = 0.9, .b = 0.4 } },
     .{ .name = "title", .kind = .text },
     .{ .name = "tag", .kind = .keyword },
-    .{ .name = "n", .kind = .numeric },
+    .{ .name = "n", .kind = .numeric, .value = .unsigned },
     .{ .name = "serial", .kind = .keyword, .stored = true },
 };
 const body = 0;

@@ -104,6 +104,11 @@ documents of that path, and `w.delete("notes/old.md")` deletes them. A text id i
 length up to `Limits.id_bytes` (4096), however its field is indexed; to search by it, declare
 the field a `.keyword` too. A hit's id lives until `Hits.deinit`, after the reader too.
 
+A field is `.text` (searched by its words), `.keyword` (by its bytes whole), `.numeric` (`u64`,
+`i64`, `f64`, `bool` or an aegis scalar of either integer: ranges and sorting), or only
+`.stored`, given back with its document and never searched. Any of the first three is given back
+too with `.stored = true`.
+
 A query is read from the query language (`Query.parse`) or built in code (`Query.Builder`):
 terms, phrases with slop, prefixes, regex terms, numeric ranges, and, or, not and boosts. A
 search ranks by BM25 with block-max WAND or sorts by a numeric field, and pages by cursor.

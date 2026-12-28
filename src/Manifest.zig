@@ -30,7 +30,7 @@ const Allocator = std.mem.Allocator;
 const Manifest = @This();
 
 /// The format this build writes, and the only one it reads.
-pub const current_format: u16 = 2;
+pub const current_format: u16 = 3;
 
 /// The last generation, and the last next segment number, a manifest holds:
 /// half of what a `u64` counts to, so a writer that counts on from either
@@ -63,10 +63,10 @@ pub const Field = struct {
     offsets: bool = false,
     analysis: Schema.Analysis = .words,
     stored: bool = false,
-    signed: bool = false,
+    value: Schema.ValueKind = .bytes,
 
     pub fn of(f: Schema.Field) Field {
-        return .{ .name = f.name, .kind = f.kind, .positions = f.positions, .offsets = f.offsets, .analysis = f.analysis, .stored = f.stored, .signed = f.signed };
+        return .{ .name = f.name, .kind = f.kind, .positions = f.positions, .offsets = f.offsets, .analysis = f.analysis, .stored = f.stored, .value = f.value };
     }
 };
 
@@ -248,7 +248,7 @@ fn firstDifference(got: []const Field, want: []const Field) ?usize {
         const g = got[place];
         const w = want[place];
         if (!std.mem.eql(u8, g.name, w.name) or g.kind != w.kind or g.positions != w.positions or
-            g.offsets != w.offsets or g.analysis != w.analysis or g.stored != w.stored or g.signed != w.signed) return place;
+            g.offsets != w.offsets or g.analysis != w.analysis or g.stored != w.stored or g.value != w.value) return place;
     }
     return if (got.len == want.len) null else @min(got.len, want.len);
 }

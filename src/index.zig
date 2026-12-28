@@ -53,7 +53,8 @@ pub const Total = struct {
     relation: enum { exact, at_least },
 };
 
-/// `VersionTooOld` is an index written before format 2, to be built again;
+/// `VersionTooOld` is an index written before format 3, to be built again
+/// from its documents in an empty directory;
 /// `VersionTooNew` one written by a newer probe.
 pub const OpenError = error{ NotFound, Locked, Busy, Corrupt, VersionTooOld, VersionTooNew, SchemaMismatch, Canceled, ReadFailed, WriteFailed, OutOfMemory };
 /// What adding a document can fail with. `FieldTooLong` is the document's: its
@@ -234,8 +235,9 @@ pub fn Index(comptime Doc: type) type {
                         .text => .{ .text = value },
                         .keyword => .{ .keyword = value },
                         .numeric => .{ .numeric = Schema.columnValue(value) },
+                        .stored => .{ .stored = if (f.value == .bytes) .{ .bytes = value } else .{ .numeric = Schema.columnValue(value) } },
                     };
-                    if (f.kind != .numeric) text += value.len;
+                    if (f.value == .bytes) text += value.len;
                 }
                 if (text > @min(w.limits.document_bytes, segment.store.max_document_bytes)) return error.FieldTooLong;
                 switch (keyOf(@field(doc.*, id_name))) {
@@ -398,15 +400,9 @@ pub fn Index(comptime Doc: type) type {
                 inline for (fields) |f| {
                     if (!f.stored) continue;
                     const T = @FieldType(Doc, f.name);
-                    @field(out, f.name) = switch (f.kind) {
-                        .text, .keyword => switch (values[n]) {
-                            .bytes => |b| try arena.dupe(u8, b),
-                            .numeric => return error.Corrupt,
-                        },
-                        .numeric => switch (values[n]) {
-                            .numeric => |v| try fromColumn(T, v),
-                            .bytes => return error.Corrupt,
-                        },
+                    @field(out, f.name) = switch (values[n]) {
+                        .bytes => |b| if (f.value == .bytes) try arena.dupe(u8, b) else return error.Corrupt,
+                        .numeric => |v| if (f.value == .bytes) return error.Corrupt else try Schema.fromColumn(T, v),
                     };
                     n += 1;
                 }
@@ -502,17 +498,17 @@ pub fn Index(comptime Doc: type) type {
                 /// it: one term, the phrase of its parts, or bytes as they
                 /// are; nothing when it analyzes to nothing.
                 pub fn term(b: *Builder, comptime field: Field, text: []const u8) QueryParseError!Clause {
-                    comptime notNumeric(field);
+                    comptime hasTerms(field);
                     return b.clauseOf(try query.parse.wordClause(&b.arena, fields, b.limits, placeOf(field), text, false));
                 }
 
                 pub fn phrase(b: *Builder, comptime field: Field, text: []const u8, slop: u32) QueryParseError!Clause {
-                    comptime notNumeric(field);
+                    comptime hasTerms(field);
                     return b.clauseOf(try query.parse.phraseClause(&b.arena, fields, b.limits, placeOf(field), text, slop));
                 }
 
                 pub fn prefix(b: *Builder, comptime field: Field, text: []const u8) QueryParseError!Clause {
-                    comptime notNumeric(field);
+                    comptime hasTerms(field);
                     return b.clauseOf(try query.parse.wordClause(&b.arena, fields, b.limits, placeOf(field), text, true));
                 }
 
@@ -523,20 +519,17 @@ pub fn Index(comptime Doc: type) type {
                 /// and `error.TooManyPatterns` where it alone passes
                 /// `Limits.pattern_bytes`; `build` checks them together.
                 pub fn regex(b: *Builder, comptime field: Field, pattern: []const u8) QueryParseError!Clause {
-                    comptime notNumeric(field);
+                    comptime hasTerms(field);
                     return b.clauseOf(try query.parse.patternClause(&b.arena, fields, b.limits, placeOf(field), pattern));
                 }
 
                 /// The documents whose `field` lies from `min` to `max`,
-                /// both included; null for no bound.
+                /// both included; null for no bound. A NaN is in no range.
                 pub fn range(b: *Builder, comptime field: Field, min: ?@FieldType(Doc, @tagName(field)), max: ?@FieldType(Doc, @tagName(field))) Clause {
                     _ = b;
                     if (comptime fields[placeOf(field)].kind != .numeric) @compileError("probe: a range is of a numeric field, and `" ++ @tagName(field) ++ "` is not");
-                    return .{ .node = .{ .range = .{
-                        .field = placeOf(field),
-                        .min = if (min) |v| Schema.columnValue(v) else 0,
-                        .max = if (max) |v| Schema.columnValue(v) else std.math.maxInt(u64),
-                    } } };
+                    const bounds = Schema.Bounds.of(@FieldType(Doc, @tagName(field)), min, max) orelse return .{ .node = .none };
+                    return .{ .node = .{ .range = .{ .field = placeOf(field), .min = bounds.min, .max = bounds.max } } };
                 }
 
                 pub fn all(_: *Builder) Clause {
@@ -578,8 +571,12 @@ pub fn Index(comptime Doc: type) type {
                     return .{ .node = n orelse .none };
                 }
 
-                fn notNumeric(comptime field: Field) void {
-                    if (comptime fields[placeOf(field)].kind == .numeric) @compileError("probe: `" ++ @tagName(field) ++ "` is numeric: a range names its values");
+                fn hasTerms(comptime field: Field) void {
+                    switch (fields[placeOf(field)].kind) {
+                        .text, .keyword => {},
+                        .numeric => @compileError("probe: `" ++ @tagName(field) ++ "` is numeric: a range names its values"),
+                        .stored => @compileError("probe: `" ++ @tagName(field) ++ "` is only stored, and is not searched"),
+                    }
                 }
             };
 
@@ -608,14 +605,4 @@ fn StoredOf(comptime Doc: type, comptime fields: []const Schema.Field) type {
         i += 1;
     }
     return @Struct(.auto, null, &names, &types, &@splat(.{}));
-}
-
-/// A column value back as a `T`, `Schema.columnValue`'s inverse; `Corrupt`
-/// when it is not a value of `T`.
-fn fromColumn(comptime T: type, v: u64) error{Corrupt}!T {
-    const R = Schema.ColumnRepr(T);
-    const raw: R = if (R == u64) v else @bitCast(v ^ (@as(u64, 1) << 63));
-    if (T == R) return raw;
-    const made = T.fromRaw(raw);
-    return if (@typeInfo(@TypeOf(made)) == .error_union) made catch error.Corrupt else made;
 }

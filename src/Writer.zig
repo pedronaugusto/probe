@@ -313,6 +313,10 @@ fn hold(w: *Writer, doc: write.Document) Allocator.Error!void {
     for (doc.values) |v| w.building_bytes += switch (v) {
         .text, .keyword => |bytes| bytes.len,
         .numeric => 8,
+        .stored => |kept| switch (kept) {
+            .bytes => |bytes| bytes.len,
+            .numeric => 8,
+        },
     };
     w.building_bytes += switch (doc.id) {
         .integer => 0,

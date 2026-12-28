@@ -14,7 +14,7 @@ const gen = shakedown.gen;
 const schema = [_]Manifest.Field{
     .{ .name = "message", .kind = .text, .positions = true, .offsets = true, .analysis = .words_and_identifiers },
     .{ .name = "level", .kind = .keyword, .stored = true },
-    .{ .name = "at", .kind = .numeric, .stored = true },
+    .{ .name = "at", .kind = .numeric, .value = .signed, .stored = true },
 };
 
 fn expectedOf(m: Manifest) Manifest.Expected {
@@ -63,7 +63,7 @@ fn expectSame(want: Manifest, got: Manifest) !void {
     try expect.equal(want.fields.len, got.fields.len);
     for (want.fields, got.fields) |w, g| {
         try testing.expectEqualStrings(w.name, g.name);
-        try expect.equal(Manifest.Field{ .name = "", .kind = w.kind, .positions = w.positions, .offsets = w.offsets, .analysis = w.analysis, .stored = w.stored }, Manifest.Field{ .name = "", .kind = g.kind, .positions = g.positions, .offsets = g.offsets, .analysis = g.analysis, .stored = g.stored });
+        try expect.equal(withoutName(w), withoutName(g));
     }
     try expect.equalSlices(Manifest.Segment, want.segments, got.segments);
 }
@@ -120,11 +120,12 @@ fn breaks(_: void, case: *shakedown.Case) anyerror!void {
             if (m.fields.len == 0) return;
             @memcpy(other_fields[0..m.fields.len], m.fields);
             const f = &other_fields[gen.intRange(s, usize, 0, m.fields.len - 1)];
-            switch (gen.intRange(s, u8, 0, 4)) {
+            switch (gen.intRange(s, u8, 0, 5)) {
                 0 => f.name = "renamed",
                 1 => f.kind = if (f.kind == .text) .keyword else .text,
                 2 => f.stored = !f.stored,
                 3 => f.positions = !f.positions,
+                4 => f.value = if (f.value == .signed) .float else .signed,
                 else => f.analysis = if (f.analysis == .words) .words_and_identifiers else .words,
             }
             m.fields = other_fields[0..m.fields.len];
@@ -231,7 +232,7 @@ test "a manifest is written to be read by a person" {
     defer testing.allocator.free(bytes);
     try testing.expectEqualStrings(
         \\{
-        \\  "format": 2,
+        \\  "format": 3,
         \\  "generation": 7,
         \\  "next_segment": 6,
         \\  "term_bytes": 255,
@@ -245,7 +246,7 @@ test "a manifest is written to be read by a person" {
         \\      "offsets": false,
         \\      "analysis": "words",
         \\      "stored": true,
-        \\      "signed": false
+        \\      "value": "bytes"
         \\    }
         \\  ],
         \\  "segments": [

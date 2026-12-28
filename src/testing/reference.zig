@@ -64,6 +64,8 @@ pub const Value = union(enum) {
     text: []const Token,
     keyword: []const u8,
     numeric: u64,
+    /// Of a field that is only stored: no query reads it.
+    stored,
 };
 
 /// A document of the snapshot: where it is, its id's number, whether it is
@@ -104,7 +106,7 @@ pub const Snapshot = struct {
                         for (tokens) |t| try seen.put(arena, t.term, {});
                     },
                     .keyword => |k| try seen.put(arena, k, {}),
-                    .numeric => {},
+                    .numeric, .stored => {},
                 }
                 var it = seen.keyIterator();
                 while (it.next()) |term| {
@@ -154,7 +156,7 @@ pub const Snapshot = struct {
                 break :n n;
             },
             .keyword => |k| @intFromBool(std.mem.eql(u8, k, bytes)),
-            .numeric => unreachable,
+            .numeric, .stored => unreachable,
         };
     }
 
@@ -193,14 +195,14 @@ pub const Snapshot = struct {
                     return null;
                 },
                 .keyword => |k| return if (std.mem.startsWith(u8, k, t.bytes)) 1 else null,
-                .numeric => unreachable,
+                .numeric, .stored => unreachable,
             },
             .regex => |x| {
                 const terms = try s.matched(x);
                 switch (d.values[x.field]) {
                     .text => |tokens| for (tokens) |tk| if (terms.contains(tk.term)) return 1,
                     .keyword => |k| if (terms.contains(k)) return 1,
-                    .numeric => unreachable,
+                    .numeric, .stored => unreachable,
                 }
                 return null;
             },

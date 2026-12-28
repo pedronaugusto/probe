@@ -6,6 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- A numeric field may be of `f64` or `bool`. A range takes `-0.0` and `0.0` for the same number, and no range holds a NaN; sorted, a NaN is past the infinity of its sign. The language reads `price:[-1.5 TO 2e3]` and `open:true`.
+- A field may be stored and nothing else: `.url = .{ .stored = .{} }`, of `[]const u8`, any numeric type or `bool`. It comes back in `Stored`, costs no term and no column, and a clause on it does not compile, or is `QueryProblem.wrong_kind` in a query's text.
+- `Schema.ValueKind`, `Schema.Bounds`, `Schema.fromColumn` and `Schema.Field.hasTerms`.
+
+### Breaking
+
+- An index is of format 3. One written by 0.2 is `VersionTooOld`: build it again from its documents, in an empty directory.
+- `Schema.Kind` has a member `stored`: a `switch` over it takes one more prong.
+- `Schema.Field.signed` is `Schema.Field.value`, a `Schema.ValueKind`: write `.value = .signed` for `.signed = true`, and `.value = .unsigned` for a numeric field without it.
+
 ## [0.2.2] - 2026-12-27
 
 ### Changed

@@ -5,9 +5,8 @@
 //! memory, and a block is read from the `Source` when a document of it is
 //! asked for.
 //!
-//! A document's values, in the order of the stored fields: a text or
-//! keyword value as its length and its bytes, a numeric value as itself,
-//! each a varint. The store's section:
+//! A document's values, in the order of the stored fields: bytes as their
+//! length and themselves, a number as its column value, each a varint. The store's section:
 //!
 //!     data         the blocks, each an LZ4 block
 //!     table        per block: its first document and its length decoded,
@@ -257,7 +256,7 @@ pub const Store = struct {
         var slot: usize = 0;
         for (s.fields) |f| {
             if (!f.stored) continue;
-            out[slot] = try readValue(raw, at, f.kind);
+            out[slot] = try readValue(raw, at, f.value);
             slot += 1;
         }
     }
@@ -295,7 +294,7 @@ pub const Store = struct {
             var slot: usize = 0;
             for (s.fields) |f| {
                 if (!f.stored) continue;
-                const value = try readValue(buffer.items, &at, f.kind);
+                const value = try readValue(buffer.items, &at, f.value);
                 if (d == doc) out[slot] = value;
                 slot += 1;
             }
@@ -304,9 +303,9 @@ pub const Store = struct {
     }
 };
 
-fn readValue(raw: []const u8, at: *usize, kind: Schema.Kind) Error!Value {
-    switch (kind) {
-        .numeric => return .{ .numeric = try varint.read(raw, at) },
-        .text, .keyword => return .{ .bytes = try varint.readBytes(raw, at) },
-    }
+fn readValue(raw: []const u8, at: *usize, kind: Schema.ValueKind) Error!Value {
+    return switch (kind) {
+        .bytes => .{ .bytes = try varint.readBytes(raw, at) },
+        .unsigned, .signed, .float, .boolean => .{ .numeric = try varint.read(raw, at) },
+    };
 }

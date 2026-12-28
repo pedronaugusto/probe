@@ -16,7 +16,7 @@ const io = testing.io;
 const schema = [_]Schema.Field{
     .{ .name = "title", .kind = .text, .stored = true },
     .{ .name = "level", .kind = .keyword },
-    .{ .name = "at", .kind = .numeric, .stored = true },
+    .{ .name = "at", .kind = .numeric, .value = .unsigned, .stored = true },
     .{ .name = "tag", .kind = .keyword, .stored = true },
 };
 const stored_fields = 3;

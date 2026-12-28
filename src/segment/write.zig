@@ -56,6 +56,8 @@ pub const Value = union(enum) {
     text: []const u8,
     keyword: []const u8,
     numeric: u64,
+    /// Of a field that is only stored.
+    stored: store.Value,
 };
 
 /// A document: its id, and a value for each field of the schema, in order.
@@ -298,6 +300,7 @@ pub const Builder = struct {
                 aegis.assert.invariant(schema.kind == .numeric, "a numeric value is a numeric field's");
                 try field.column.append(b.gpa, number);
             },
+            .stored => aegis.assert.invariant(schema.kind == .stored, "a value only stored is of a field only stored"),
         };
         var n: usize = 0;
         for (b.schema, doc.values) |schema, value| {
@@ -305,6 +308,7 @@ pub const Builder = struct {
             b.stored[n] = switch (value) {
                 .text, .keyword => |bytes| .{ .bytes = bytes },
                 .numeric => |number| .{ .numeric = number },
+                .stored => |kept| kept,
             };
             n += 1;
         }

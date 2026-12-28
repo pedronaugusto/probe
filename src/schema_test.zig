@@ -69,3 +69,57 @@ test "numeric values keep their order as their columns' integers" {
     try expect.equal(u64, Schema.ColumnRepr(aegis.id.Id(Entry, u64)));
     try expect.equal(void, Schema.ColumnRepr(u32));
 }
+
+test "a float's column value keeps the order of IEEE 754's total order, and gives the float back" {
+    const inf = std.math.inf(f64);
+    const least = std.math.floatTrueMin(f64);
+    const nan = std.math.nan(f64);
+    const values = [_]f64{ -nan, -inf, -std.math.floatMax(f64), -1.5, -1, -least, -0.0, 0.0, least, 1, 1.5, std.math.floatMax(f64), inf, nan };
+    for (values[0 .. values.len - 1], values[1..]) |a, b| try testing.expect(Schema.columnValue(a) < Schema.columnValue(b));
+    for (values) |v| try expect.equal(@as(u64, @bitCast(v)), @as(u64, @bitCast(try Schema.fromColumn(f64, Schema.columnValue(v)))));
+    // By the definition: 1.0 is 0x3ff0..., its sign bit set; -1.0 is
+    // 0xbff0..., every bit flipped.
+    try expect.equal(@as(u64, 0xbff0_0000_0000_0000), Schema.columnValue(@as(f64, 1)));
+    try expect.equal(@as(u64, 0x400f_ffff_ffff_ffff), Schema.columnValue(@as(f64, -1)));
+}
+
+test "a boolean is 0 or 1 in its column, and no other number is one" {
+    try expect.equal(@as(u64, 0), Schema.columnValue(false));
+    try expect.equal(@as(u64, 1), Schema.columnValue(true));
+    try expect.equal(true, try Schema.fromColumn(bool, 1));
+    try expect.failure(error.Corrupt, Schema.fromColumn(bool, 2));
+}
+
+test "a range's bounds take both zeros, and none beside a NaN" {
+    const zero = Schema.Bounds.of(f64, 0, 0).?;
+    try expect.equal(Schema.columnValue(@as(f64, -0.0)), zero.min);
+    try expect.equal(Schema.columnValue(@as(f64, 0.0)), zero.max);
+    try expect.equal(null, Schema.Bounds.of(f64, std.math.nan(f64), null));
+    try expect.equal(null, Schema.Bounds.of(f64, null, std.math.nan(f64)));
+    const open = Schema.Bounds.of(f64, null, null).?;
+    try testing.expect(Schema.columnValue(std.math.nan(f64)) > open.max and Schema.columnValue(-std.math.nan(f64)) < open.min);
+    try expect.equal(Schema.Bounds{ .min = 0, .max = std.math.maxInt(u64) }, Schema.Bounds.of(i64, null, null).?);
+}
+
+const Kept = struct {
+    seq: u64,
+    price: f64,
+    open: bool,
+    url: []const u8,
+    seen: i64,
+
+    pub const probe = .{ .id = .seq, .fields = .{
+        .price = .{ .numeric = .{} },
+        .open = .{ .numeric = .{ .stored = true } },
+        .url = .{ .stored = .{} },
+        .seen = .{ .stored = .{} },
+    } };
+};
+
+test "a field's values are what its type is, and one only stored has no terms" {
+    const S = Schema.Of(Kept);
+    const values = [_]Schema.ValueKind{ .float, .boolean, .bytes, .signed };
+    for (S.all, values) |f, value| try expect.equal(value, f.value);
+    for (S.all[2..]) |f| try testing.expect(f.kind == .stored and f.stored and !f.hasTerms());
+    try testing.expect(!S.all[0].stored and S.all[1].stored);
+}

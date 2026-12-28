@@ -26,8 +26,8 @@ const schema = [_]Schema.Field{
     .{ .name = "body", .kind = .text, .positions = true, .offsets = true },
     .{ .name = "title", .kind = .text },
     .{ .name = "tag", .kind = .keyword, .stored = true },
-    .{ .name = "n", .kind = .numeric, .stored = true },
-    .{ .name = "when", .kind = .numeric },
+    .{ .name = "n", .kind = .numeric, .value = .unsigned, .stored = true },
+    .{ .name = "when", .kind = .numeric, .value = .unsigned },
 };
 
 const words = [_][]const u8{ "alpha", "beta", "gamma", "parseSpan", "x", "HTTPServer", "delta", "e2e" };

@@ -161,7 +161,7 @@ pub fn merge(gpa: Allocator, io: Io, schema: []const Schema.Field, term_bytes: u
                     totals[place] += l;
                 },
                 .numeric => cols[place][to] = cursors[place].?.get(doc) catch return m.refuse(i, .columns),
-                .keyword => {},
+                .keyword, .stored => {},
             };
         }
     }

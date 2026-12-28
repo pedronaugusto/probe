@@ -78,7 +78,7 @@ pub const section_count = std.enums.values(Section).len;
 pub const Sections = [section_count][]const u8;
 
 /// The format this build writes, and the only one it reads.
-pub const format: u16 = 2;
+pub const format: u16 = 3;
 
 const magic = "probeidx";
 

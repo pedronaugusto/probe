@@ -129,8 +129,7 @@ fn checkAt(node: *const Node, schema: []const Schema.Field, limits: Limits, held
     held.clauses += @intCast(own);
     switch (node.*) {
         .term, .prefix => |t| {
-            const kind = (try fieldOf(schema, t.field)).kind;
-            if (kind == .numeric) return error.Invalid;
+            if (!(try fieldOf(schema, t.field)).hasTerms()) return error.Invalid;
         },
         .phrase => |p| {
             const f = try fieldOf(schema, p.field);
@@ -141,8 +140,8 @@ fn checkAt(node: *const Node, schema: []const Schema.Field, limits: Limits, held
             }
         },
         .regex => |r| {
-            const kind = (try fieldOf(schema, r.field)).kind;
-            if (kind == .numeric or r.fold != (kind == .text)) return error.Invalid;
+            const f = try fieldOf(schema, r.field);
+            if (!f.hasTerms() or r.fold != (f.kind == .text)) return error.Invalid;
             if (r.bytes > limits.pattern_bytes - held.pattern_bytes) return error.TooManyPatterns;
             held.pattern_bytes += r.bytes;
         },
