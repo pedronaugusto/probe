@@ -26,6 +26,7 @@ test {
     _ = @import("bm25_test.zig");
     _ = @import("fuzzy_test.zig");
     _ = @import("query_test.zig");
+    _ = @import("snippet_test.zig");
     _ = @import("parse_test.zig");
     _ = @import("index_test.zig");
     _ = @import("values_test.zig");

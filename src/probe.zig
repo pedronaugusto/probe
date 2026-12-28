@@ -31,6 +31,13 @@ pub const QueryDiagnostics = query.parse.Diagnostics;
 /// Why a query does not read.
 pub const QueryProblem = query.parse.Problem;
 
+/// A piece of a text that shows why a query found it, its matches told by
+/// where they are: `Index(Doc).Query.snippets`.
+pub const Snippet = query.snippet.Snippet;
+
+/// How long snippets are, how many, and how much of a text they are sought in.
+pub const SnippetOptions = query.snippet.Options;
+
 /// Which segments a merge takes: Lucene's tiered policy.
 pub const MergePolicy = @import("merge.zig").Policy;
 
@@ -43,6 +50,7 @@ pub const MergeError = index.MergeError;
 pub const QueryParseError = index.QueryParseError;
 pub const SearchError = index.SearchError;
 pub const StoredError = index.StoredError;
+pub const SnippetError = query.snippet.Error;
 
 /// A document's place in its segment.
 pub const DocId = ids.DocId;

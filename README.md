@@ -130,6 +130,9 @@ A query is read from the query language (`Query.parse`) or built in code (`Query
 terms, phrases with slop, prefixes, fuzzy terms, regex terms, numeric ranges, and, or, not and boosts.
 `"segment mer"*` is a phrase whose last word is still being typed, and `segmnet~` finds `segment`. A
 search ranks by BM25 with block-max WAND or sorts by a numeric field, and pages by cursor.
+`query.snippets(arena, .message, stored.message, .{})` gives the piece of a hit's text where the
+query matches, and the matches' places in it: the text is as it was stored, so escape it for what
+you put it into.
 [The design](docs/design.md) says how it is built and what is left out.
 
 ## Scoring

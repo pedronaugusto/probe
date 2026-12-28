@@ -165,6 +165,17 @@ pub const Word = struct {
         return if (cell <= w.edits) cell else null;
     }
 
+    /// The edits between the word and `term`, or null when they are more than
+    /// it allows.
+    pub fn near(w: Word, term: []const u8) ?u8 {
+        var row = w.start();
+        for (term) |byte| {
+            row = w.step(&row, byte);
+            if (!w.reaches(&row)) return null;
+        }
+        return w.distance(&row);
+    }
+
     fn push(w: Word, row: *Row, letter: Letter) void {
         const i = row.count + 1;
         var cells: [width]u8 = @splat(far);

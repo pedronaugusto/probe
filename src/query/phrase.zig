@@ -1,4 +1,5 @@
-//! A phrase's frequency in one document, from its terms' positions there.
+//! A phrase's matches in one document and its frequency there, from its
+//! terms' positions.
 //!
 //! A match starts at a position `x` of the first term and takes, for each
 //! next term, a position at least the phrase's distance (in the query)
@@ -21,25 +22,55 @@ const aegis = @import("aegis");
 /// document, rising, and `offsets` each term's position in the query,
 /// rising strictly. 0 when no start matches.
 pub fn frequency(lists: []const []const u32, offsets: []const u32, slop: u32, cursors: []usize) f32 {
-    aegis.assert.invariant(lists.len == offsets.len and lists.len == cursors.len and lists.len > 0, "a position list, an offset and a cursor per term");
-    @memset(cursors, 0);
-    const span: u64 = offsets[offsets.len - 1] - offsets[0];
+    var matches: Matches = .init(lists, offsets, slop, cursors);
     var freq: f32 = 0;
-    var before: ?u32 = null;
-    starts: for (lists[0]) |x| {
-        if (before == x) continue;
-        before = x;
-        var at: u64 = x;
-        for (lists[1..], offsets[1..], offsets[0 .. offsets.len - 1], cursors[1..]) |list, offset, previous, *cursor| {
-            const need = at + (offset - previous);
-            while (cursor.* < list.len and list[cursor.*] < need) cursor.* += 1;
-            // No later start finds a position here either.
-            if (cursor.* == list.len) break :starts;
-            at = list[cursor.*];
-        }
-        const extra = at - x - span;
-        if (extra > slop) continue;
-        freq += 1 / @as(f32, @floatFromInt(1 + extra));
-    }
+    while (matches.next()) |extra| freq += 1 / @as(f32, @floatFromInt(1 + extra));
     return freq;
 }
+
+/// The starts that match, rising, with `frequency`'s arguments.
+pub const Matches = struct {
+    lists: []const []const u32,
+    offsets: []const u32,
+    slop: u32,
+    /// After `next`, the place in each term's list of the position the match
+    /// takes.
+    cursors: []usize,
+    /// The next start, in the first term's list.
+    start: usize = 0,
+
+    pub fn init(lists: []const []const u32, offsets: []const u32, slop: u32, cursors: []usize) Matches {
+        aegis.assert.invariant(lists.len == offsets.len and lists.len == cursors.len and lists.len > 0, "a position list, an offset and a cursor per term");
+        @memset(cursors, 0);
+        return .{ .lists = lists, .offsets = offsets, .slop = slop, .cursors = cursors };
+    }
+
+    /// How much longer than the phrase the next match is.
+    pub fn next(m: *Matches) ?u64 {
+        const starts = m.lists[0];
+        const offsets = m.offsets;
+        const span: u64 = offsets[offsets.len - 1] - offsets[0];
+        while (m.start < starts.len) {
+            const first = m.start;
+            const x = starts[first];
+            m.start += 1;
+            if (first > 0 and starts[first - 1] == x) continue;
+            var at: u64 = x;
+            for (m.lists[1..], offsets[1..], offsets[0 .. offsets.len - 1], m.cursors[1..]) |list, offset, previous, *cursor| {
+                const need = at + (offset - previous);
+                while (cursor.* < list.len and list[cursor.*] < need) cursor.* += 1;
+                // No later start finds a position here either.
+                if (cursor.* == list.len) {
+                    m.start = starts.len;
+                    return null;
+                }
+                at = list[cursor.*];
+            }
+            const extra = at - x - span;
+            if (extra > m.slop) continue;
+            m.cursors[0] = first;
+            return extra;
+        }
+        return null;
+    }
+};

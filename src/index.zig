@@ -588,6 +588,21 @@ pub fn Index(comptime Doc: type) type {
                 q.* = undefined;
             }
 
+            /// Pieces of `text`, one text of `field`, that show why the query
+            /// finds it: a hit's stored text or the program's own copy. Each
+            /// is a slice of `text` and the places of its matches, for the
+            /// program to render: nothing in it is escaped, and a stranger's
+            /// text may hold anything. In the text's order, and the text's
+            /// beginning, with no match, when the query marks nothing.
+            ///
+            /// The text is analyzed again, and a pattern compiled again, at
+            /// each call: `options.analyzed` bounds it. The result is on
+            /// `arena`.
+            pub fn snippets(q: *const Query, arena: Allocator, comptime field: Field, text: []const u8, options: query.snippet.Options) query.snippet.Error![]const query.snippet.Snippet {
+                if (comptime fields[placeOf(field)].kind != .text) @compileError("probe: a snippet is of a text field, and `" ++ @tagName(field) ++ "` is not");
+                return query.snippet.of(q.tree.arena.child_allocator, arena, fields, placeOf(field), &q.tree.root, text, options);
+            }
+
             /// A query's clauses, built on one arena and made a query by
             /// `build`. Nothing of the texts given is kept: the query holds
             /// its own copy of each term.

@@ -12,6 +12,9 @@ pub const phrase = @import("query/phrase.zig");
 /// The terms within a few edits of a word.
 pub const fuzzy = @import("query/fuzzy.zig");
 
+/// The pieces of a text that show why a query found it.
+pub const snippet = @import("query/snippet.zig");
+
 /// The query language for people, read into a tree.
 pub const parse = @import("query/parse.zig");
 
