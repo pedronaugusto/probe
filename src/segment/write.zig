@@ -8,9 +8,9 @@
 //! and each token counted against its term: a posting per document, its
 //! frequency, and its position and offsets when the field keeps them. The
 //! texts of a field of several are analyzed one after the other, each
-//! `text_gap` positions past the one before, so no phrase runs from one into
-//! the next. A
-//! keyword field's value is one term, its bytes cut to the longest term. A
+//! `text_gap` positions past the one before, so only a phrase of that much
+//! slop runs from one into the next. A keyword field's value is one term,
+//! its bytes cut to the longest term. A
 //! document's length in a text field is its count of tokens there.
 //!
 //! The sections:

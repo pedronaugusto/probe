@@ -2,7 +2,7 @@
 //! documents of random values over segments merged, updated and deleted,
 //! against the documents held as they are. A range or a word matches a
 //! document any of whose values it does, `field:*` those that have one, a
-//! phrase never runs from one text into the next, a sort takes the least or
+//! phrase stays within one text, a sort takes the least or
 //! the greatest and puts a document with none last, and what is stored comes
 //! back as it was given. The limits count every value, and a document that
 //! runs out of memory leaves nothing behind.
@@ -255,6 +255,22 @@ test "a query built in code asks for the documents that have a value, and a rang
     var q = try b.build(clause);
     defer q.deinit();
     try expect.equal(@as(u64, 2), try r.count(io, &q));
+}
+
+test "a phrase of 100 slop runs from one text into the next, and one of less does not" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const w = try Index.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none });
+    defer w.deinit(io);
+    try w.add(io, .{ .seq = 1, .notes = &.{ "alpha", "beta" } });
+    try w.refresh(io);
+    const r = try w.reader();
+    defer r.deinit();
+    for ([_][]const u8{ "notes:\"alpha beta\"~99", "notes:\"alpha beta\"~100" }, [_]u64{ 0, 1 }) |text, want| {
+        var q = try Index.Query.parse(testing.allocator, text, .{});
+        defer q.deinit();
+        try expect.equal(want, try r.count(io, &q));
+    }
 }
 
 test "each value of a field of several counts in what a document holds" {

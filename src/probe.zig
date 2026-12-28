@@ -79,6 +79,7 @@ pub const Schema = @import("Schema.zig");
 pub const analysis = struct {
     const stages = @import("analysis.zig").stages;
 
+    /// An analysis of a tokenizer and the stages after it, a tuple of types.
     pub const Chain = @import("analysis.zig").chain.Chain;
 
     /// One token of a text.
@@ -87,14 +88,23 @@ pub const analysis = struct {
     /// The longest term a chain gives, in bytes.
     pub const token_bytes = @import("Analyzer.zig").token_bytes;
 
+    /// A tokenizer: Unicode words.
     pub const Words = stages.Words;
+    /// A tokenizer: what stands between white space.
     pub const Whitespace = stages.Whitespace;
+    /// A stage: letters without their case (NFKC_Casefold).
     pub const Casefold = stages.Casefold;
+    /// A stage: Latin and Greek letters without their accents.
     pub const Accents = stages.Accents;
+    /// A stage: a word's parts beside it, `parse` and `span` of `parseSpan`.
     pub const Identifiers = stages.Identifiers;
+    /// A stage that drops the words of a list.
     pub const Stop = stages.Stop;
+    /// A stage: a word's synonyms at its place.
     pub const Synonyms = stages.Synonyms;
+    /// A stage: every run of some letters of a word.
     pub const Ngrams = stages.Ngrams;
+    /// A stage: the first letters of a word.
     pub const EdgeNgrams = stages.EdgeNgrams;
 };
 

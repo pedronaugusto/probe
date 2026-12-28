@@ -88,8 +88,8 @@ a `bool` as 0 or 1. The change is undone exactly, so a stored value is the value
 A field's Zig type says how many values a document has in it: `T` one, `?T` one or none, `[]const T` any
 number. A field of one is written as it always was. Any other is stored behind the count of its values and
 has its bitmap of documents, since a column alone cannot say that a value is absent. Several texts of one
-field are analyzed one after the other with 100 positions between them, so no phrase runs from one into
-the next, and their lengths sum. A keyword given twice counts once.
+field are analyzed one after the other with 100 positions between them, so a phrase runs from one into
+the next only with a slop of 100 or more, and their lengths sum. A keyword given twice counts once.
 
 A field `stored` and nothing else is in the store alone: no term, no column, and a query on it is refused.
 
