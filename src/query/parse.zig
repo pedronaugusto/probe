@@ -253,7 +253,7 @@ const Parser = struct {
     fn makeRoom(p: *Parser) Allocator.Error!void {
         const own = Schema.iteratorBytes(p.schema);
         p.iterator = try p.arena.alignedAlloc(u8, Analyzer.alignment, own);
-        p.term = try p.arena.alloc(u8, @max(words.foldBytes(p.text.len), if (own > 0) Analyzer.token_bytes else 0));
+        p.term = try p.arena.alloc(u8, @max(words.foldBytes(p.text.len), if (own > 0) @as(usize, Analyzer.token_bytes) else 0));
     }
 
     fn defaultsOf(p: *Parser, names: ?[]const []const u8, weights: []const Weight) Error![]const Default {

@@ -151,8 +151,8 @@ test "the identities of a chain take all the bytes they may, and one declaration
     };
     try expect.equal(@as(usize, Analyzer.max_name_bytes), chains[0].name.len);
     try expectTokens(chains[0], "tea", &.{token("tea", 0, 0, 3)});
-    try expectTokens(chains[2], "Tea", &.{ token("te", 0, 0, 3), token("tea", 0, 0, 3), token("ea", 1, 0, 3) });
-    try expectTokens(chains[3], "Tea", &.{ token("te", 0, 0, 3), token("tea", 0, 0, 3) });
+    try expectTokens(chains[1], "Tea", &.{ token("te", 0, 0, 3), token("tea", 0, 0, 3), token("ea", 1, 0, 3) });
+    try expectTokens(chains[2], "Tea", &.{ token("te", 0, 0, 3), token("tea", 0, 0, 3) });
 }
 
 test "a term longer than a chain's longest is cut to it on a code point" {

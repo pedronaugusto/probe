@@ -34,7 +34,7 @@ const package_references = [_]gantry.rules.ReferenceRule{
     .{
         .name = "named dependencies",
         .unresolved_only = true,
-        .except_targets = &.{ "std", "aegis", "xenoglyph", "warp", "strand", "airlock", "airlock.testing", "spectra", "shakedown", "builtin" },
+        .except_targets = &.{ "std", "aegis", "xenoglyph", "warp", "strand", "airlock", "airlock.testing", "spectra", "shakedown", "builtin", "probe", "rejection_options" },
     },
     .{ .name = "source siblings", .suffix = ".zig", .relative = true, .except_targets = &.{"src/**"} },
 };

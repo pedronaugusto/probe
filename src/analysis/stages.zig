@@ -254,6 +254,7 @@ pub fn Synonyms(comptime groups: []const []const []const u8) type {
                 }
 
                 pub fn next(s: *@This()) ?Token {
+                    if (comptime groups.len == 0) return s.inner.next();
                     if (s.within) |*w| {
                         const group = groups[w.place.group];
                         if (w.next == w.place.member) w.next += 1;
