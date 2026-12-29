@@ -17,6 +17,11 @@
       "imports": [
         "probe"
       ]
+    },
+    "zig build docs -- analysis": {
+      "source": "examples/usage.zig",
+      "region": "analysis",
+      "imports": []
     }
   }
 }

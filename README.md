@@ -116,11 +116,13 @@ labels, and `labels:*` finds the documents that have one.
 A text field's `.analysis` is how its text becomes terms: `.words` by default, `.words_and_identifiers`,
 or your own, a tokenizer and the stages after it:
 
+<!-- BEGIN GENERATED zig build docs -- analysis -->
 ```zig
 const Chain = probe.analysis.Chain;
 const Folded = Chain(.{ probe.analysis.Words, probe.analysis.Casefold, probe.analysis.Accents });
 // In the declaration: .body = .{ .text = .{ .analysis = Folded } }
 ```
+<!-- END GENERATED -->
 
 There are stages for stop words, synonyms, n-grams and the starts of words, and a stage of your own is
 a type with a `map` or an `Over` (`Chain` says how). An index records the names of its stages, and is

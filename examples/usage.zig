@@ -48,4 +48,39 @@ pub fn main(init: std.process.Init) !void {
     const stored = try r.stored(io, hits.hits[0], arena.allocator());
     std.debug.assert(std.mem.eql(u8, stored.level, "ERR"));
     // --- README:usage ---
+    try folded(gpa, io);
+}
+
+/// A field whose words are found without their case or accents.
+fn folded(gpa: std.mem.Allocator, io: std.Io) !void {
+    const cwd = std.Io.Dir.cwd();
+    try cwd.deleteTree(io, "probe-folded");
+    defer cwd.deleteTree(io, "probe-folded") catch |err| std.log.warn("probe-folded left behind: {t}", .{err});
+    const dir = try cwd.createDirPathOpen(io, "probe-folded", .{ .open_options = .{ .iterate = true } });
+    defer dir.close(io);
+    // --- README:analysis ---
+    const Chain = probe.analysis.Chain;
+    const Folded = Chain(.{ probe.analysis.Words, probe.analysis.Casefold, probe.analysis.Accents });
+    // In the declaration: .body = .{ .text = .{ .analysis = Folded } }
+    // --- README:analysis ---
+    const Note = struct {
+        number: u64,
+        body: []const u8,
+        pub const probe = .{
+            .id = .number,
+            .fields = .{ .body = .{ .text = .{ .analysis = Folded } } },
+        };
+    };
+    const Index = probe.Index(Note);
+    const w = try Index.openWriter(gpa, io, dir, .{});
+    defer w.deinit(io);
+    try w.add(io, .{ .number = 1, .body = "Été à la plage" });
+    _ = try w.commit(io);
+    const r = try Index.openReader(gpa, io, dir, .{});
+    defer r.deinit();
+    var q = try Index.Query.parse(gpa, "body:ete", .{});
+    defer q.deinit();
+    var hits = try r.search(io, &q, .{});
+    defer hits.deinit();
+    std.debug.assert(hits.hits.len == 1);
 }
