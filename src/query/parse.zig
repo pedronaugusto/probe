@@ -480,10 +480,11 @@ const Parser = struct {
         p.at += 1;
         const start = p.at;
         while (p.at < p.text.len and (std.ascii.isDigit(p.text[p.at]) or p.text[p.at] == '.')) p.at += 1;
-        // glint-ignore: Z026 -- refused below, as one that is not finite is
-        if (std.fmt.parseFloat(f32, p.text[start..p.at])) |by| {
-            if (std.math.isFinite(by)) return by;
-        } else |_| {}
+        // One that is no number is refused as one that is not finite is.
+        const by: ?f32 = std.fmt.parseFloat(f32, p.text[start..p.at]) catch |err| switch (err) {
+            error.InvalidCharacter => null,
+        };
+        if (by) |factor| if (std.math.isFinite(factor)) return factor;
         if (!p.lenient) return p.fail(start, .bad_number, error.Invalid);
         // The clause stands without it, and what follows is words.
         p.at = start - 1;
