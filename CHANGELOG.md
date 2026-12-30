@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
 ### Added
 
 - A numeric field may be of `f64` or `bool`. A range takes `-0.0` and `0.0` for the same number, and no range holds a NaN; sorted, a NaN is past the infinity of its sign. The language reads `price:[-1.5 TO 2e3]` and `open:true`.
@@ -32,6 +34,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `field:*` on a text field was a prefix of nothing, and matched nothing; on a numeric field it was `QueryProblem.wrong_kind`. On a keyword field it expanded every term, and was `error.TooManyTerms` past `Limits.expansions`.
 - A `~` that ends a word, or a digit after one, makes it fuzzy and was part of the word: written `\~`, it still is.
 - `"..."*` was the phrase and, beside it, every document: the phrase alone.
+- Pins aegis 0.7.0, xenoglyph 0.8.0, warp 0.8.0, strand 0.19.0, airlock 0.11.0 and spectra 0.3.0.
 
 ### Breaking
 
@@ -156,6 +159,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The manifest is read through strand 0.16.0's JSON parse, its accepted input named apart from its options: the format's header ignores fields it does not know, the manifest refuses them and any member given twice, as before.
 - Requires Zig 0.17.1 (`minimum_zig_version`), the family's Zig.
 
-[Unreleased]: https://github.com/pedronaugusto/probe/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/pedronaugusto/probe/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/pedronaugusto/probe/compare/v0.2.2...v0.3.0
 [0.1.1]: https://github.com/pedronaugusto/probe/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/pedronaugusto/probe/releases/tag/v0.1.0
