@@ -317,6 +317,15 @@ pub fn fromColumn(comptime T: type, v: u64) error{Corrupt}!T {
     return if (@typeInfo(@TypeOf(made)) == .error_union) made catch error.Corrupt else made;
 }
 
+/// The column value that stands for `v` where numbers are told apart, `v` of a
+/// field of `kind`: the zeros are one number, and so is every NaN.
+pub fn sameNumber(kind: ValueKind, v: u64) u64 {
+    if (kind != .float) return v;
+    const numbers: Bounds = .open(kind);
+    if (v < numbers.min or v > numbers.max) return columnValue(std.math.nan(f64));
+    return if (v == columnValue(@as(f64, -0.0))) columnValue(@as(f64, 0.0)) else v;
+}
+
 /// Column values, both included.
 pub const Bounds = struct {
     min: u64,

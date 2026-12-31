@@ -136,6 +136,9 @@ declared with `.column = true`, and pages by cursor:
 `.sort = &.{ .{ .field = .{ .by = .level } }, .score }`. `Builder.adjust` raises a score by a
 field's value, a date near today or a count of readers.
 
+`r.facets(io, &q, .{ .level = .{ .top = .literal(5) } })` counts the documents a query matches by the values
+of a field, and by ranges of a number: the list beside a page's hits.
+
 For a search box, `.{ .lenient = true, .words = .any }` reads whatever is typed: what is no clause
 is words, and only the limits refuse it. `.weights` makes a title count for more than a body, and
 `Builder.parsed` puts the text beside clauses of the program's own, such as whose documents may be

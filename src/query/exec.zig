@@ -312,21 +312,15 @@ pub fn countUpTo(gpa: Allocator, io: Io, snapshot: *const Reader, root: *const N
     return n;
 }
 
-/// The live documents of `snapshot` that match `root`, a set for each of its
-/// segments, in order; `deinitSets` frees them.
-pub fn matching(gpa: Allocator, io: Io, snapshot: *const Reader, root: *const Node, limits: Limits) Error![]bitmap.Bitmap {
+/// Tells `visitor` of the live documents of `snapshot` that match `root`, in
+/// order: `enter` with each segment's place, then `add` with each of its
+/// documents. They are matched, never scored.
+pub fn visit(gpa: Allocator, io: Io, snapshot: *const Reader, root: *const Node, limits: Limits, visitor: anytype) Error!void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     var run: Run = try .init(arena.allocator(), io, snapshot, root, limits);
-    const sets = try gpa.alloc(bitmap.Bitmap, snapshot.segments.len);
-    var made: usize = 0;
-    errdefer {
-        for (sets[0..made]) |*set| set.deinit(gpa);
-        gpa.free(sets);
-    }
-    for (snapshot.segments, sets) |*s, *set| {
-        set.* = try .init(gpa, s.docs());
-        made += 1;
+    for (snapshot.segments, 0..) |*s, place| {
+        try visitor.enter(@as(u32, @intCast(place)));
         var it = try run.compile(s);
         defer run.reset();
         var doc: u32 = 0;
@@ -334,9 +328,35 @@ pub fn matching(gpa: Allocator, io: Io, snapshot: *const Reader, root: *const No
             doc = try it.seek(doc);
             if (doc == done) break;
             try run.collected();
-            if (!s.isDeleted(doc)) set.add(doc);
+            if (!s.isDeleted(doc)) try visitor.add(doc);
         }
     }
+}
+
+/// The live documents of `snapshot` that match `root`, a set for each of its
+/// segments, in order; `deinitSets` frees them.
+pub fn matching(gpa: Allocator, io: Io, snapshot: *const Reader, root: *const Node, limits: Limits) Error![]bitmap.Bitmap {
+    const sets = try gpa.alloc(bitmap.Bitmap, snapshot.segments.len);
+    var gathered: struct {
+        gpa: Allocator,
+        snapshot: *const Reader,
+        sets: []bitmap.Bitmap,
+        made: usize = 0,
+
+        pub fn enter(g: *@This(), place: u32) Error!void {
+            g.sets[place] = try .init(g.gpa, g.snapshot.segments[place].docs());
+            g.made += 1;
+        }
+
+        pub fn add(g: *@This(), doc: u32) Error!void {
+            g.sets[g.made - 1].add(doc);
+        }
+    } = .{ .gpa = gpa, .snapshot = snapshot, .sets = sets };
+    errdefer {
+        for (sets[0..gathered.made]) |*set| set.deinit(gpa);
+        gpa.free(sets);
+    }
+    try visit(gpa, io, snapshot, root, limits, &gathered);
     return sets;
 }
 

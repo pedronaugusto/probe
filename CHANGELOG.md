@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `Index(Doc).Reader.facets` counts the documents a query matches by the values of a field and by ranges of them, for a page's list of levels, hosts or prices beside its hits: `r.facets(io, &q, .{ .level = .{ .top = .literal(5) } })`. Every count is exact, across segments too, and one walk of the documents serves all the fields asked. A field is numeric, or a keyword declared with `.column`. `Index(Doc).FacetOptions`, `Index(Doc).Facet`, `Index(Doc).Facets` and `Index(Doc).FacetCounts`; `Schema.sameNumber`.
+
 ## [0.3.0] - 2026-12-30
 
 ### Added

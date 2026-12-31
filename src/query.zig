@@ -27,6 +27,9 @@ pub const parse = @import("query/parse.zig");
 /// A regex term query's pattern, folded as a text field folds its terms.
 pub const pattern = @import("query/pattern.zig");
 
+/// How many matching documents have each value of a field.
+pub const facets = @import("query/facets.zig");
+
 /// Upper bounds on scores, for block-max WAND.
 pub const wand = @import("query/wand.zig");
 

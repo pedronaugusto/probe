@@ -371,6 +371,70 @@ pub fn Index(comptime Doc: type) type {
             count_up_to: u64 = 1000,
         };
 
+        /// What `Reader.facets` counts of one field, whose values are `T`s.
+        pub fn Facet(comptime T: type) type {
+            const Top = aegis.int.Ranged(u32, 0, 10_000);
+            if (T == []const u8) return struct {
+                /// The most values to give, those of the most documents
+                /// first; 0 to count none by value.
+                top: Top = .literal(0),
+            };
+            return struct {
+                /// The most values to give, those of the most documents
+                /// first; 0 to count none by value.
+                top: Top = .literal(0),
+                /// Ranges to count the documents of, which may overlap.
+                ranges: []const Range = &.{},
+
+                /// From `min` to `max`, both included; null for no bound. A
+                /// NaN is in no range.
+                pub const Range = struct { min: ?T = null, max: ?T = null };
+            };
+        }
+
+        /// How many of the documents a query matched have which values in a
+        /// field. A document with several counts once for each value, and
+        /// once for a range that any of them is in.
+        pub fn FacetCounts(comptime T: type) type {
+            return struct {
+                /// The documents that have a value in the field.
+                documents: u64,
+                /// How many different values they have; 0 where `top` was 0.
+                distinct: u64,
+                /// The values of the most documents first, and of as many
+                /// the lesser first. A text is as the index holds it, cut to
+                /// `Limits.term_bytes`. The zeros of an `f64` are one value,
+                /// and so are its NaNs.
+                values: []const Valued,
+                /// The documents of each range asked for, in their order; of a
+                /// keyword, none.
+                ranges: []const u64,
+
+                pub const Valued = struct { value: T, documents: u64 };
+            };
+        }
+
+        /// What to count, a field of this for each of `Doc`'s that is numeric
+        /// or a keyword declared with `.column`; null for one not counted.
+        pub const FacetOptions = ByColumn(Doc, fields, Facet);
+
+        /// What `Reader.facets` counted.
+        pub const Facets = struct {
+            /// The documents the query matched, those deleted left out.
+            matched: u64,
+            /// By field, null where nothing was asked of it.
+            by: By,
+            /// Private: what holds the counts and the texts.
+            arena: std.heap.ArenaAllocator,
+
+            pub const By = ByColumn(Doc, fields, FacetCounts);
+
+            pub fn deinit(f: *Facets) void {
+                f.arena.deinit();
+                f.* = undefined;
+            }
+        };
+
         pub const Hits = struct {
             gpa: Allocator,
             hits: []const Hit,
@@ -490,6 +554,47 @@ pub fn Index(comptime Doc: type) type {
             /// How many live documents match `q`: matched, never scored.
             pub fn count(r: *const Reader, io: Io, q: *const Query) SearchError!u64 {
                 return query.exec.count(r.gpa, io, &r.inner, &q.tree.root, r.limits);
+            }
+
+            /// Counts the documents that `q` matches by their values in the
+            /// fields `asked` names: what a page lists beside its hits, such
+            /// as how many are of each level. Every count is exact. One walk
+            /// of the documents serves all the fields. The memory it takes
+            /// grows with the different values counted. The counts are the
+            /// caller's, and outlive the reader.
+            pub fn facets(r: *const Reader, io: Io, q: *const Query, asked: FacetOptions) SearchError!Facets {
+                var arena: std.heap.ArenaAllocator = .init(r.gpa);
+                errdefer arena.deinit();
+                const a = arena.allocator();
+                const names = @typeInfo(FacetOptions).@"struct".field_names;
+                var asks: [names.len]query.facets.Ask = undefined;
+                var n: usize = 0;
+                inline for (names) |name| if (@field(asked, name)) |facet| {
+                    const place = comptime S.indexOf(name);
+                    const T = Schema.ElementOf(@FieldType(Doc, name));
+                    const ranges = try a.alloc(?Schema.Bounds, if (T == []const u8) 0 else facet.ranges.len);
+                    if (T != []const u8) for (facet.ranges, ranges) |range, *o| {
+                        o.* = Schema.Bounds.of(T, range.min, range.max);
+                    };
+                    asks[n] = .{ .field = place, .top = facet.top.raw(), .ranges = ranges };
+                    n += 1;
+                };
+                var found: [names.len]query.facets.Found = undefined;
+                const matched = try query.facets.count(r.gpa, a, io, &r.inner, &q.tree.root, r.limits, asks[0..n], found[0..n]);
+                var by: Facets.By = .{};
+                n = 0;
+                inline for (names) |name| if (@field(asked, name) != null) {
+                    const T = Schema.ElementOf(@FieldType(Doc, name));
+                    const f = found[n];
+                    n += 1;
+                    const values = try a.alloc(FacetCounts(T).Valued, f.values.len);
+                    for (f.values, values) |v, *o| o.* = .{
+                        .value = if (T == []const u8) v.value.text else try Schema.fromColumn(T, v.value.number),
+                        .documents = v.documents,
+                    };
+                    @field(by, name) = .{ .documents = f.documents, .distinct = f.distinct, .values = values, .ranges = f.ranges };
+                };
+                return .{ .matched = matched, .by = by, .arena = arena };
             }
 
             /// The stored fields of `hit`, a hit of this snapshot, their
@@ -881,4 +986,25 @@ fn StoredOf(comptime Doc: type, comptime fields: []const Schema.Field) type {
         i += 1;
     }
     return @Struct(.auto, null, &names, &types, &@splat(.{}));
+}
+
+/// A struct with a `?Of(T)`, null by default, for each of `fields` that has a
+/// column, `T` one value of the field's.
+fn ByColumn(comptime Doc: type, comptime fields: []const Schema.Field, comptime Of: fn (type) type) type {
+    var n: usize = 0;
+    for (fields) |f| n += @intFromBool(f.hasColumn());
+    var names: [n][]const u8 = undefined;
+    var types: [n]type = undefined;
+    var attributes: [n]std.lang.Type.Struct.FieldAttributes = undefined;
+    var i: usize = 0;
+    for (fields) |f| {
+        if (!f.hasColumn()) continue;
+        const T = ?Of(Schema.ElementOf(@FieldType(Doc, f.name)));
+        const none: T = null;
+        names[i] = f.name;
+        types[i] = T;
+        attributes[i] = .{ .default_value_ptr = &none };
+        i += 1;
+    }
+    return @Struct(.auto, null, &names, &types, &attributes);
 }

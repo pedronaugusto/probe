@@ -25,6 +25,7 @@ In:
 - Ranking: BM25 with `k1` and `b` per field, top-k by block-max WAND (disjunctions) and block-max
   conjunction, counting, sorting by several keys: the score, a numeric field, a keyword's text.
 - A hit's snippets, its matches told by position.
+- A query's documents counted by the values of a field, and by ranges of them.
 - Updates: add, delete by external id, every document added with it, delete what a query matches, delete
   all, update; `refresh` for visibility in this process, `commit` for durability; merges under a tiered
   policy, run by the program.
@@ -41,8 +42,6 @@ Out, by decision:
 Not there yet, with the place each has in what follows:
 
 - Stemming by language: a stage of an analysis, `map` from a term to its stem.
-- Counts by value and by range: a walk of a query's documents over a field's column; a keyword's column
-  holds places in the dictionary, so a count is an array by place and only the winners are named.
 - Indexing on several tasks: each task fills a segment builder of its own, and the writer takes the closed
   segments; searching in parallel: a sorted search already ranks each segment apart and joins the lists.
 - A field's terms by prefix with counts: the dictionary's walk, each term's document count at the head of
@@ -225,6 +224,14 @@ compare: each segment gives its own best, the texts of those alone are read back
 the lists are merged. A document without a value is last whichever way the key goes. A `Cursor` holds
 its hit's document and not its keys, which are read again from the snapshot. A search by the score alone
 does none of this.
+
+**Counts by value and by range.** `facets` walks a query's documents once, unscored, for every field asked,
+over the fields' columns, and each count is exact: nothing is estimated from a segment's best. A keyword is
+counted by its place in the segment's dictionary, in an array; numbers in a map. Between segments the terms
+counted are read back in the order of their bytes and those alike summed, so what it costs beyond the walk
+is the different values met, and in one segment only the terms given are read back. A document counts once
+for a value or a range however many of its values are that. Values of as many documents go by the lesser.
+There is a field in `FacetOptions` for each that has a column, so another does not compile.
 
 **Totals and pages.** `count_up_to` (1000) matches are counted exactly, past them the total is
 `at_least`. `after` resumes from a `Cursor`; a cursor or hit of another commit, or of another snapshot
