@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
 ### Added
 
 - A range of a keyword field, by its bytes: `path:[src/a TO src/f]`, `at:[2026-12 TO *]`, or `Index(Doc).Query.Builder.between`. On a field declared with `.column` it holds any number of values; on another at most `Limits.expansions` of a segment's. It was `QueryProblem.wrong_kind`.
