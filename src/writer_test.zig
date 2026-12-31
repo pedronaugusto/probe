@@ -89,7 +89,7 @@ fn expectPruned(dir: std.Io.Dir, id_kind: IdKind, keep: u8) !void {
     }
 }
 
-const Op = enum { add, delete, delete_found, delete_all, update, refresh, commit, reopen, snapshot, open_reader, reopen_reader, merge };
+const Op = enum { add, delete, delete_found, delete_all, update, refresh, commit, reopen, snapshot, open_reader, reopen_reader, merge, part_add, part_update, part_delete, take };
 
 /// The most snapshots a run keeps open at once.
 const max_taken = 4;
@@ -114,6 +114,13 @@ fn againstModel(id_kind: IdKind, case: *shakedown.Case) anyerror!void {
     var committed: std.ArrayList(Doc) = .empty;
     defer committed.deinit(gpa);
     var any_commit = false;
+    // A part filled beside the writer: its documents, and the ids it deleted,
+    // which are deleted of the writer's when it is taken and not before.
+    var part = w.part();
+    defer part.deinit();
+    var parted: std.ArrayList(Doc) = .empty;
+    defer parted.deinit(gpa);
+    var gone_ids: [10]bool = @splat(false);
     // Snapshots taken along the way, oldest first: none may change.
     var taken: std.ArrayList(Taken) = .empty;
     defer {
@@ -129,21 +136,41 @@ fn againstModel(id_kind: IdKind, case: *shakedown.Case) anyerror!void {
         defer @memset(&id_buffer, 0xaa);
         const key = reference.idOf(&id_buffer, id_kind, id);
         switch (gen.enumValue(s, Op)) {
-            .add, .update => |op| {
-                if (op == .update) try deleteFrom(&current, id);
+            .add, .update, .part_add, .part_update => |op| {
+                const beside = op == .part_add or op == .part_update;
+                const updates = op == .update or op == .part_update;
+                const docs = if (beside) &parted else &current;
+                const segments = if (beside) &part else &w.segments;
+                if (updates) try deleteFrom(docs, id);
+                if (updates and beside) gone_ids[@intCast(id)] = true;
                 var serial_text: [10]u8 = undefined;
                 const values = [_]segment.write.Value{
                     .{ .text = words[gen.intRange(s, usize, 0, words.len - 1)] },
                     .{ .keyword = try std.mem.print(&serial_text, "{d}", .{serial}) },
                 };
                 const doc: segment.write.Document = .{ .id = key, .values = &values };
-                if (op == .update) try w.update(io, doc) else try w.add(io, doc);
-                try current.append(gpa, .{ .id = id, .serial = serial });
+                if (updates) try segments.update(io, doc) else try segments.add(io, doc);
+                try docs.append(gpa, .{ .id = id, .serial = serial });
                 serial += 1;
             },
             .delete => {
                 try w.delete(key);
                 try deleteFrom(&current, id);
+            },
+            .part_delete => {
+                try part.delete(key);
+                try deleteFrom(&parted, id);
+                gone_ids[@intCast(id)] = true;
+            },
+            .take => {
+                try w.segments.take(io, &part);
+                for (gone_ids, 0..) |gone, i| if (gone) try deleteFrom(&current, i);
+                gone_ids = @splat(false);
+                try current.appendSlice(gpa, parted.items);
+                parted.clearRetainingCapacity();
+                try w.refresh(io);
+                try expectHolds(&w, current.items);
+                try expectUnchanged(taken.items);
             },
             // One document by what it holds, whatever others share its id.
             .delete_found => {
@@ -247,7 +274,7 @@ fn deleteFrom(docs: *std.ArrayList(Doc), id: u64) !void {
     docs.shrinkRetainingCapacity(kept);
 }
 
-test "a writer's segments hold its model's documents through adds, deletes, updates, refreshes, commits and reopens" {
+test "a writer's segments hold its model's documents through adds, deletes, updates, refreshes, commits, reopens and parts taken" {
     for (std.enums.values(IdKind)) |id_kind| {
         try shakedown.check(testing.allocator, id_kind, againstModel, .{ .seed = 0x77726974, .cases = 150 });
     }
@@ -263,10 +290,10 @@ test "the bytes of the text ids added count toward the buffer, and a delete keep
     // 40 bytes of an id added twice, and a third 40 pass 100.
     for (0..2) |_| try w.add(io, .{ .id = .{ .text = &path }, .values = &values });
     try w.delete(.{ .text = &path });
-    try expect.equal(@as(usize, 0), w.live.items.len);
+    try expect.equal(@as(usize, 0), w.segments.live.items.len);
     try w.add(io, .{ .id = .{ .text = &path }, .values = &values });
-    try expect.equal(@as(usize, 1), w.live.items.len);
-    try expect.equal(@as(u32, 2), w.live.items[0].deleted_count);
+    try expect.equal(@as(usize, 1), w.segments.live.items.len);
+    try expect.equal(@as(u32, 2), w.segments.live.items[0].deleted_count);
 }
 
 test "deletes of ids the segment being built does not hold take no memory" {
@@ -297,16 +324,16 @@ test "an id updated again and again is deleted in steps as many as its documents
         defer w.deinit(io);
         for (0..updates) |n| try put(&w, id_kind, .{ .id = 7, .serial = @intCast(n) }, true);
         _ = try w.commit(io);
-        try expect.equal(@as(u64, updates), w.walked);
+        try expect.equal(@as(u64, updates), w.segments.walked);
         try expectHolds(&w, &.{.{ .id = 7, .serial = updates - 1 }});
         // Its live document and the first dead one, whatever lies below.
-        w.walked = 0;
+        w.segments.walked = 0;
         try put(&w, id_kind, .{ .id = 7, .serial = updates }, true);
-        try expect.equal(@as(u64, 2), w.walked);
+        try expect.equal(@as(u64, 2), w.segments.walked);
         // And now the first dead one alone.
-        w.walked = 0;
+        w.segments.walked = 0;
         try put(&w, id_kind, .{ .id = 7, .serial = updates + 1 }, true);
-        try expect.equal(@as(u64, 1), w.walked);
+        try expect.equal(@as(u64, 1), w.segments.walked);
         _ = try w.commit(io);
         try expectHolds(&w, &.{.{ .id = 7, .serial = updates + 1 }});
     }
@@ -353,7 +380,7 @@ test "documents of no value, or of empty ones, fill a segment too" {
         var w: Writer = try .open(testing.allocator, io, tmp.dir, &sparse, .{ .durability = .none, .buffer_bytes = 64 });
         defer w.deinit(io);
         for (0..8) |n| try w.add(io, .{ .id = .{ .integer = n }, .values = &.{ .none, labels } });
-        try testing.expect(w.live.items.len > 0);
+        try testing.expect(w.segments.live.items.len > 0);
     }
 }
 
@@ -592,7 +619,7 @@ test "a document that fills the segment being built is held once, whether the se
         const first: Doc = .{ .id = 1, .serial = 0 };
         const second: Doc = .{ .id = 2, .serial = 1 };
         try put(&w, .integer, first, false);
-        try expect.equal(@as(usize, 1), w.live.items.len);
+        try expect.equal(@as(usize, 1), w.segments.live.items.len);
         failing.fail_index = failing.alloc_index + n;
         // Added again only where the add says it was not.
         const added = put(&w, .integer, second, false);
@@ -645,4 +672,75 @@ test "a field's scoring parameters are not recorded: an index opens with any" {
     again.deinit(io);
     var r = try Reader.open(testing.allocator, io, tmp.dir, &other, .{});
     r.deinit();
+}
+
+fn document(values: *[2]segment.write.Value, id: u64, serial: []const u8) segment.write.Document {
+    values.* = .{ .{ .text = "alpha beta" }, .{ .keyword = serial } };
+    return .{ .id = .{ .integer = id }, .values = values };
+}
+
+test "a take that runs out of memory takes nothing and deletes nothing, and the next one takes all" {
+    var nth: usize = 0;
+    var failed: usize = 0;
+    while (true) : (nth += 1) {
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+        var tmp = testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        var w: Writer = try .open(failing.allocator(), io, tmp.dir, &schema, .{ .durability = .none, .buffer_bytes = 30 });
+        defer w.deinit(io);
+        var values: [2]segment.write.Value = undefined;
+        for ([_]u64{ 1, 2, 3, 4 }, 0..) |id, serial| try w.add(io, document(&values, id, &.{'0' + @as(u8, @intCast(serial))}));
+        var part = w.part();
+        defer part.deinit();
+        // A segment closed in the part, and one being built.
+        for ([_]u64{ 1, 5, 6, 7 }, 4..) |id, serial| try part.update(io, document(&values, id, &.{'0' + @as(u8, @intCast(serial))}));
+        try part.delete(.{ .integer = 4 });
+        failing.fail_index = failing.alloc_index + nth;
+        const done = w.segments.take(io, &part);
+        const ran_out = failing.has_induced_failure;
+        failing.fail_index = std.math.maxInt(usize);
+        if (done) |_| {} else |err| {
+            try expect.equal(error.OutOfMemory, err);
+            failed += 1;
+            // The writer holds what it held; a snapshot of it says so.
+            try w.refresh(io);
+            try expectHolds(&w, &.{ .{ .id = 1, .serial = 0 }, .{ .id = 2, .serial = 1 }, .{ .id = 3, .serial = 2 }, .{ .id = 4, .serial = 3 } });
+            try w.segments.take(io, &part);
+        }
+        try w.refresh(io);
+        try expectHolds(&w, &.{ .{ .id = 1, .serial = 4 }, .{ .id = 2, .serial = 1 }, .{ .id = 3, .serial = 2 }, .{ .id = 5, .serial = 5 }, .{ .id = 6, .serial = 6 }, .{ .id = 7, .serial = 7 } });
+        try expect.equal(@as(usize, 0), part.live.items.len);
+        if (!ran_out) break;
+    }
+    try testing.expect(failed > 0);
+}
+
+test "a part's update that runs out of memory leaves its document out, and what the writer has of that id in" {
+    var nth: usize = 0;
+    var failed: usize = 0;
+    while (true) : (nth += 1) {
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+        var tmp = testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        var w: Writer = try .open(failing.allocator(), io, tmp.dir, &schema, .{ .durability = .none });
+        defer w.deinit(io);
+        var values: [2]segment.write.Value = undefined;
+        try w.add(io, document(&values, 1, "0"));
+        var part = w.part();
+        defer part.deinit();
+        try part.add(io, document(&values, 2, "1"));
+        failing.fail_index = failing.alloc_index + nth;
+        const done = part.update(io, document(&values, 1, "2"));
+        const ran_out = failing.has_induced_failure;
+        failing.fail_index = std.math.maxInt(usize);
+        const added = if (done) |_| true else |_| false;
+        failed += @intFromBool(!added);
+        // The part goes on.
+        try part.add(io, document(&values, 3, "3"));
+        try w.segments.take(io, &part);
+        try w.refresh(io);
+        try expectHolds(&w, &.{ .{ .id = 1, .serial = if (added) 2 else 0 }, .{ .id = 2, .serial = 1 }, .{ .id = 3, .serial = 3 } });
+        if (!ran_out) break;
+    }
+    try testing.expect(failed > 0);
 }

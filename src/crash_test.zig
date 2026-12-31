@@ -122,8 +122,15 @@ pub const Operation = struct {
         if (s.merge) {
             if (try w.mergeStep(io, null) == null) return error.NoMerge;
         } else {
-            try add(&w, io, 1, 4, true);
-            try add(&w, io, 5, 5, false);
+            // A part's: its segment gets a number when it is taken, and its
+            // file is written once, with that number, by the commit.
+            var part = w.part();
+            defer part.deinit();
+            for ([_]u64{ 1, 5 }, [_][]const u8{ "4", "5" }) |id, serial| {
+                const values = [_]segment.write.Value{ .{ .text = "alpha beta" }, .{ .keyword = serial } };
+                try part.update(io, .{ .id = .{ .integer = id }, .values = &values });
+            }
+            try w.segments.take(io, &part);
             _ = try w.commit(io);
         }
         s.acknowledged = 3;
@@ -171,9 +178,9 @@ pub const Operation = struct {
         // Every file the commit names holds every byte its checksums say.
         var buffer: [4096]u8 = undefined;
         for (r.segments) |*seg| {
-            try verifyFile(hooked, dir, .{ .kind = .segment, .segment = seg.number() }, 0, &buffer);
+            try verifyFile(hooked, dir, .{ .kind = .segment, .segment = seg.number }, 0, &buffer);
             switch (seg.deletions) {
-                .committed => |generation| try verifyFile(hooked, dir, .{ .kind = .deletions, .segment = seg.number() }, generation, &buffer),
+                .committed => |generation| try verifyFile(hooked, dir, .{ .kind = .deletions, .segment = seg.number }, generation, &buffer),
                 .none => {},
                 .unsaved => return error.NotACommit,
             }
@@ -392,9 +399,9 @@ pub const Faulted = struct {
         defer r.deinit();
         var buffer: [4096]u8 = undefined;
         for (r.segments) |*seg| {
-            try verifyFile(io, dir, .{ .kind = .segment, .segment = seg.number() }, 0, &buffer);
+            try verifyFile(io, dir, .{ .kind = .segment, .segment = seg.number }, 0, &buffer);
             switch (seg.deletions) {
-                .committed => |generation| try verifyFile(io, dir, .{ .kind = .deletions, .segment = seg.number() }, generation, &buffer),
+                .committed => |generation| try verifyFile(io, dir, .{ .kind = .deletions, .segment = seg.number }, generation, &buffer),
                 .none => {},
                 .unsaved => return error.NotACommit,
             }

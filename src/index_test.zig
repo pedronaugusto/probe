@@ -1196,3 +1196,45 @@ test "the bytes of a field only stored count in what a document holds" {
     offer.url = "1234";
     try w.add(io, offer);
 }
+
+/// Fills `part` with every document of `ids`, each in the place of any before.
+fn fillPart(part: *Index.Part, ids: [2]u64, failed: *std.atomic.Value(bool)) void {
+    for (ids[0]..ids[1]) |id| part.update(io, entry(id, @intCast(id), if (id % 3 == 0) "ERR" else "INFO", "segment merge")) catch failed.store(true, .monotonic);
+}
+
+test "several tasks each fill a part, which the writer takes, and several search what it holds" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const w = try filled(tmp.dir);
+    defer w.deinit(io);
+    var parts: [4]Index.Part = undefined;
+    for (&parts) |*p| p.* = w.part();
+    defer for (&parts) |*p| p.deinit();
+    var failed: std.atomic.Value(bool) = .init(false);
+    var group: std.Io.Group = .init;
+    for (&parts, 0..) |*p, i| group.async(io, fillPart, .{ p, .{ 4 + i * 100, 4 + (i + 1) * 100 }, &failed });
+    try group.await(io);
+    try testing.expect(!failed.load(.monotonic));
+    for (&parts) |*p| try w.take(io, p);
+    _ = try w.commit(io);
+    // One that was taken is filled again.
+    try parts[0].delete(.fromRaw(1));
+    try parts[0].add(io, entry(500, 0, "WARN", "disk"));
+    try w.take(io, &parts[0]);
+    _ = try w.commit(io);
+    const r = try Index.openReader(testing.allocator, io, tmp.dir, .{});
+    defer r.deinit();
+    // 4 and 5 were replaced, and 1 deleted.
+    var q = try parsed("*");
+    defer q.deinit();
+    try expect.equal(@as(u64, 2 + 400 + 1), try r.count(io, &q));
+    var errors = try parsed("level:ERR message:segment");
+    defer errors.deinit();
+    var one = try r.search(io, &errors, .{ .top = .literal(50) });
+    defer one.deinit();
+    var several = try r.search(io, &errors, .{ .top = .literal(50), .tasks = .literal(4) });
+    defer several.deinit();
+    try expect.equal(one.total, several.total);
+    try expect.equal(one.hits.len, several.hits.len);
+    for (one.hits, several.hits) |a, b| try expect.equal(a, b);
+}

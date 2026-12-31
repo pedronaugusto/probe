@@ -41,6 +41,13 @@
 //! then document. Deleted documents are
 //! matched by the iterators and dropped as they are collected.
 //!
+//! The segments of a search may be walked by several tasks (`walkAll`), each with
+//! iterators and hits of its own over one plan, joined at the end: the hits
+//! are those one task finds, bit for bit. A task whose hits are all it may
+//! hold tells the others the worst score among them, which none asked for is
+//! below, so they pass what cannot reach it as they pass what cannot enter
+//! their own.
+//!
 //! A search checks `io.checkCancel()` every 64 postings blocks it enters,
 //! every 8192 documents it collects and every 4096 steps it takes through a
 //! segment's terms for a prefix or a regex; its reads are canceled where
@@ -95,6 +102,8 @@ pub const Options = struct {
     /// Whether a disjunction at the root runs block-max WAND; else every
     /// document it matches is scored.
     wand: bool = true,
+    /// The most tasks that walk the segments, the caller's among them.
+    tasks: u32 = 1,
     /// Told what the search did.
     report: ?*Report = null,
 };
@@ -107,6 +116,12 @@ pub const Report = struct {
     skipped: u64 = 0,
     /// Whether WAND passed documents unscored in some segment.
     pruned: bool = false,
+
+    fn add(r: *Report, other: Report) void {
+        r.scored += other.scored;
+        r.skipped += other.skipped;
+        r.pruned = r.pruned or other.pruned;
+    }
 };
 
 /// The `options.top` best hits of `root` in `snapshot`, best first, which
@@ -117,70 +132,265 @@ pub fn search(gpa: Allocator, io: Io, snapshot: *const Reader, root: *const Node
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     var run: Run = try .init(arena.allocator(), io, snapshot, root, options.limits);
-    var report: Report = .{};
-    defer if (options.report) |r| {
-        r.* = report;
-    };
-    if (!ordering.byScore(options.order)) {
-        var sorter: ordering.Sorter = try .init(arena.allocator(), snapshot, options.order, options.top, options.after);
-        return sorted(gpa, &run, &sorter, &report);
+    if (ordering.byScore(options.order)) {
+        const all = try walkAll(Scored, arena.allocator(), gpa, &run, snapshot, options.tasks, &options);
+        defer finished(Scored, all);
+        const first = &all[0].work;
+        for (all[1..]) |*w| {
+            for (w.work.best.held.heap.items) |hit| try first.best.held.add(hit);
+            first.report.add(w.work.report);
+        }
+        if (options.report) |r| r.* = first.report;
+        return first.best.finish();
     }
-    var best: Best = .{ .held = .{ .gpa = gpa, .top = options.top }, .after = options.after };
-    defer best.deinit();
-    for (snapshot.segments, 0..) |*s, place| {
-        var it = try run.compile(s);
-        defer run.reset();
-        if (options.wand and it.kind == .@"or") {
-            report.pruned = true;
-            try wandSegment(&run, &best, &report, @intCast(place), s, it.kind.@"or");
-            continue;
-        }
-        if (options.wand and it.kind == .@"and" and it.kind.@"and".positive.len > 0) {
-            report.pruned = true;
-            try conjunctionSegment(&run, &best, &report, @intCast(place), s, it.kind.@"and");
-            continue;
-        }
-        var doc: u32 = 0;
-        while (true) : (doc += 1) {
-            doc = try it.seek(doc);
-            if (doc == done) break;
-            try run.collected();
-            if (s.isDeleted(doc)) continue;
-            report.scored += 1;
-            try best.add(.{ .segment = @intCast(place), .doc = doc, .score = try it.score() });
-        }
+    const all = try walkAll(Sorted, arena.allocator(), gpa, &run, snapshot, options.tasks, &options);
+    defer finished(Sorted, all);
+    const first = &all[0].work;
+    for (all[1..]) |*w| {
+        try first.sorter.absorb(&w.work.sorter);
+        first.report.add(w.work.report);
     }
-    return best.finish();
+    if (options.report) |r| r.* = first.report;
+    return first.sorter.finish(gpa);
 }
 
-/// As `search`, by `sorter`'s keys: every document that matches is scored.
-fn sorted(gpa: Allocator, run: *Run, sorter: *ordering.Sorter, report: *Report) Error![]Hit {
-    for (sorter.snapshot.segments, 0..) |*s, place| {
-        var it = try run.compile(s);
-        defer run.reset();
-        try sorter.enter(@intCast(place));
+/// What the tasks of one walk share.
+const Shared = struct {
+    snapshot: *const Reader,
+    /// The segments in the order they are taken, and how many are.
+    order: []const u32,
+    taken: std.atomic.Value(usize) = .init(0),
+    /// Set once a task failed: the others stop at their next cancel check.
+    halted: std.atomic.Value(bool) = .init(false),
+    /// The steps fuzzy terms took in the segments walked so far, by all.
+    fuzzy_steps: std.atomic.Value(u64) = .init(0),
+    /// The bits of the greatest score that the worst hit held by a task with
+    /// all it may hold has: every hit asked for scores that at least. 0 until
+    /// a task has one. Scores are not negative, so their bits rise with them.
+    least: std.atomic.Value(u32) = .init(0),
+    /// The documents counted (`Counted`).
+    documents: std.atomic.Value(u64) = .init(0),
+
+    /// The score a hit must reach, once a task knows of one.
+    fn reached(s: *const Shared) ?f32 {
+        const bits = s.least.load(.monotonic);
+        return if (bits == 0) null else @bitCast(bits);
+    }
+
+    /// A task holds all it may, the worst of which scores `score`.
+    fn raise(s: *Shared, score: f32) void {
+        if (score > 0) _ = s.least.fetchMax(@bitCast(score), .monotonic);
+    }
+};
+
+/// What a task failed with, and the segment it was at.
+const Failure = struct {
+    err: Error,
+    place: u32,
+
+    /// Whether `a` is the one to tell of rather than `b`: that of the first
+    /// segment, as one task would meet it, and not a stop, which another's
+    /// failure was the cause of.
+    fn before(a: Failure, b: Failure) bool {
+        const stopped = a.err == error.Canceled;
+        if (stopped != (b.err == error.Canceled)) return !stopped;
+        return a.place < b.place;
+    }
+};
+
+/// One task of a walk: what it runs the query with, what it makes of the
+/// segments it takes, and how it ended.
+fn Worker(comptime Work: type) type {
+    return struct {
+        const Self = @This();
+
+        /// Holds what the task allocates for itself.
+        arena: std.heap.ArenaAllocator,
+        run: Run,
+        shared: *Shared,
+        work: Work,
+        failure: ?Failure = null,
+
+        /// Takes segments until none is left.
+        fn go(w: *Self) void {
+            while (true) {
+                const next = w.shared.taken.fetchAdd(1, .monotonic);
+                if (next >= w.shared.order.len) return;
+                const place = w.shared.order[next];
+                w.one(place) catch |err| {
+                    w.failure = .{ .err = err, .place = place };
+                    w.shared.halted.store(true, .monotonic);
+                    return;
+                };
+            }
+        }
+
+        fn one(w: *Self, place: u32) Error!void {
+            const run = &w.run;
+            const before: u32 = @intCast(@min(w.shared.fuzzy_steps.load(.monotonic), run.limits.fuzzy_steps));
+            run.fuzzy_steps = before;
+            const s = &w.shared.snapshot.segments[place];
+            defer run.reset();
+            var it = try run.compile(s);
+            // Each segment's steps are its own whoever walks it, so the sum
+            // passes the limit in any order or in none.
+            const steps = run.fuzzy_steps - before;
+            if (steps > 0 and w.shared.fuzzy_steps.fetchAdd(steps, .monotonic) + steps > run.limits.fuzzy_steps) return error.TooManyTerms;
+            try w.work.walk(run, place, s, &it);
+        }
+    };
+}
+
+/// Walks every segment of `snapshot` with `run`, on up to `most` tasks, the
+/// caller's among them, each making a `Work` of the segments it takes. The
+/// tasks are started so that the caller's runs them where `io` has no other,
+/// and all have ended when this returns, however it does. `finished` frees
+/// what they hold.
+fn walkAll(comptime Work: type, arena: Allocator, gpa: Allocator, run: *const Run, snapshot: *const Reader, most: u32, given: Work.Given) Error![]Worker(Work) {
+    const W = Worker(Work);
+    const segments = snapshot.segments;
+    const n = @max(1, @min(most, segments.len));
+    const order = try arena.alloc(u32, segments.len);
+    for (order, 0..) |*o, place| o.* = @intCast(place);
+    // The longest first, so that no task is left with one when the others are
+    // done. One task takes them as they come, which passes the most ties.
+    if (n > 1) std.mem.sortUnstable(u32, order, segments, struct {
+        fn before(all: []const Reader.Segment, a: u32, b: u32) bool {
+            if (all[a].docs() != all[b].docs()) return all[a].docs() > all[b].docs();
+            return a < b;
+        }
+    }.before);
+    const shared = try arena.create(Shared);
+    shared.* = .{ .snapshot = snapshot, .order = order };
+    const all = try arena.alloc(W, n);
+    var made: usize = 0;
+    errdefer finished(Work, all[0..made]);
+    for (all) |*w| {
+        w.* = .{ .arena = .init(gpa), .run = undefined, .shared = shared, .work = undefined };
+        made += 1;
+        w.run = run.fork(w.arena.allocator(), if (n > 1) &shared.halted else null);
+        w.work = try .init(gpa, w.arena.allocator(), snapshot, shared, given);
+    }
+    var group: Io.Group = .init;
+    for (all[1..]) |*w| group.async(run.io, W.go, .{w});
+    all[0].go();
+    // Where the caller's failed, the others have nothing left to do it for.
+    if (all[0].failure != null) group.cancel(run.io) else try group.await(run.io);
+    var failure: ?Failure = null;
+    for (all) |*w| {
+        const f = w.failure orelse continue;
+        // The caller's own cancelation is not another task's stop.
+        if (w == &all[0] and f.err == error.Canceled and !w.run.stopped) return error.Canceled;
+        if (failure == null or f.before(failure.?)) failure = f;
+    }
+    if (failure) |f| return f.err;
+    return all;
+}
+
+/// Frees what the tasks of a walk hold.
+fn finished(comptime Work: type, all: []Worker(Work)) void {
+    for (all) |*w| w.arena.deinit();
+}
+
+/// The best hits by score of the segments a task takes.
+const Scored = struct {
+    const Given = *const Options;
+
+    options: *const Options,
+    best: Best,
+    report: Report = .{},
+
+    fn init(gpa: Allocator, arena: Allocator, _: *const Reader, shared: *Shared, options: Given) Allocator.Error!Scored {
+        return .{ .options = options, .best = .{ .gpa = gpa, .held = .{ .gpa = arena, .top = options.top }, .after = options.after, .shared = shared } };
+    }
+
+    fn walk(w: *Scored, run: *Run, place: u32, s: *const Reader.Segment, it: *Iter) Error!void {
+        w.best.place = place;
+        if (w.options.wand and it.kind == .@"or") {
+            w.report.pruned = true;
+            return wandSegment(run, &w.best, &w.report, place, s, it.kind.@"or");
+        }
+        if (w.options.wand and it.kind == .@"and" and it.kind.@"and".positive.len > 0) {
+            w.report.pruned = true;
+            return conjunctionSegment(run, &w.best, &w.report, place, s, it.kind.@"and");
+        }
+        var doc: u32 = 0;
+        while (true) : (doc += 1) {
+            doc = try it.seek(doc);
+            if (doc == done) return;
+            try run.collected();
+            if (s.isDeleted(doc)) continue;
+            w.report.scored += 1;
+            try w.best.add(.{ .segment = place, .doc = doc, .score = try it.score() });
+        }
+    }
+};
+
+/// The best hits by the sorter's keys: every document that matches is scored.
+const Sorted = struct {
+    const Given = *const Options;
+
+    sorter: ordering.Sorter,
+    report: Report = .{},
+
+    fn init(_: Allocator, arena: Allocator, snapshot: *const Reader, _: *Shared, options: Given) Error!Sorted {
+        return .{ .sorter = try .init(arena, snapshot, options.order, options.top, options.after) };
+    }
+
+    fn walk(w: *Sorted, run: *Run, place: u32, s: *const Reader.Segment, it: *Iter) Error!void {
+        try w.sorter.enter(place);
         var doc: u32 = 0;
         while (true) : (doc += 1) {
             doc = try it.seek(doc);
             if (doc == done) break;
             try run.collected();
             if (s.isDeleted(doc)) continue;
-            report.scored += 1;
-            try sorter.add(.{ .segment = @intCast(place), .doc = doc, .score = try it.score() });
+            w.report.scored += 1;
+            try w.sorter.add(.{ .segment = place, .doc = doc, .score = try it.score() });
         }
-        try sorter.leave();
+        try w.sorter.leave();
     }
-    return sorter.finish(gpa);
-}
+};
+
+/// How many documents match, until they pass `most`.
+const Counted = struct {
+    const Given = u64;
+
+    shared: *Shared,
+    most: u64,
+
+    fn init(_: Allocator, _: Allocator, _: *const Reader, shared: *Shared, most: Given) Error!Counted {
+        return .{ .shared = shared, .most = most };
+    }
+
+    fn walk(w: *Counted, run: *Run, _: u32, s: *const Reader.Segment, it: *Iter) Error!void {
+        var n: u64 = 0;
+        var doc: u32 = 0;
+        // What a task has counted is told every so often, for no one to count
+        // much further than was asked.
+        var told: u64 = w.shared.documents.load(.monotonic);
+        while (told +| n <= w.most) : (doc += 1) {
+            doc = try it.seek(doc);
+            if (doc == done) break;
+            try run.collected();
+            if (s.isDeleted(doc)) continue;
+            n += 1;
+            if (n < 4096) continue;
+            told = w.shared.documents.fetchAdd(n, .monotonic) + n;
+            n = 0;
+        }
+        // Past what was asked, no segment is left to walk.
+        if (w.shared.documents.fetchAdd(n, .monotonic) + n > w.most) w.shared.taken.store(w.shared.order.len, .monotonic);
+    }
+};
 
 /// A conjunction's best hits in one segment, its blocks skipped by their
 /// bounds (Lucene's block-max conjunction). A window runs from a document
 /// to the least last document of the blocks holding it, one per child that
 /// must match: inside it each such child's documents lie in that block, so
 /// a document there scores at most the sum of the blocks' bounds. Once
-/// `best` is full, a window whose sum does not pass the worst hit held is
-/// passed unscored (a document that only ties comes later in the snapshot
-/// than every hit held); otherwise the conjunction walks it as it would.
+/// a hit has a score to pass (`Best.threshold`), a window whose sum does not
+/// is passed unscored; otherwise the conjunction walks it as it would.
 fn conjunctionSegment(run: *Run, best: *Best, report: *Report, place: u32, s: *const Reader.Segment, a: *And) Error!void {
     const n = a.positive.len;
     var doc: u32 = 0;
@@ -221,10 +431,8 @@ fn conjunctionSegment(run: *Run, best: *Best, report: *Report, place: u32, s: *c
 
 /// A disjunction's best hits in one segment by block-max WAND (Ding and
 /// Suel). Its children are kept in order of the document each stands on.
-/// Once `best` is full, a document must score above the worst hit held to
-/// enter it: one that only ties it comes later in the snapshot than every
-/// hit held, so it ranks after them. The pivot is the first child at which
-/// the children's bounds anywhere, summed in that order, pass the
+/// Once a hit has a score to pass (`Best.threshold`), the pivot is the first child at which
+/// the children's bounds anywhere, summed in that order, pass that
 /// threshold: no document before it can. Then the bounds of the blocks
 /// holding the pivot's document, of every child on it or before it,
 /// summed: when they do not pass the threshold, no document up to the
@@ -291,31 +499,19 @@ fn wandSegment(run: *Run, best: *Best, report: *Report, place: u32, s: *const Re
 
 /// How many live documents of `snapshot` match `root`.
 pub fn count(gpa: Allocator, io: Io, snapshot: *const Reader, root: *const Node, limits: Limits) Error!u64 {
-    return countUpTo(gpa, io, snapshot, root, limits, std.math.maxInt(u64));
+    return countUpTo(gpa, io, snapshot, root, limits, std.math.maxInt(u64), 1);
 }
 
 /// How many live documents of `snapshot` match `root`, counted until
 /// they pass `most`: at most `most + 1`. Documents are matched, never
 /// scored.
-pub fn countUpTo(gpa: Allocator, io: Io, snapshot: *const Reader, root: *const Node, limits: Limits, most: u64) Error!u64 {
+pub fn countUpTo(gpa: Allocator, io: Io, snapshot: *const Reader, root: *const Node, limits: Limits, most: u64, tasks: u32) Error!u64 {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     var run: Run = try .init(arena.allocator(), io, snapshot, root, limits);
-    var n: u64 = 0;
-    for (snapshot.segments) |*s| {
-        var it = try run.compile(s);
-        defer run.reset();
-        var doc: u32 = 0;
-        while (true) : (doc += 1) {
-            doc = try it.seek(doc);
-            if (doc == done) break;
-            try run.collected();
-            if (s.isDeleted(doc)) continue;
-            n += 1;
-            if (n > most) return n;
-        }
-    }
-    return n;
+    const all = try walkAll(Counted, arena.allocator(), gpa, &run, snapshot, tasks, most);
+    defer finished(Counted, all);
+    return @min(all[0].shared.documents.load(.monotonic), most +| 1);
 }
 
 /// Tells `visitor` of the live documents of `snapshot` that match `root`, in
@@ -374,30 +570,47 @@ pub fn deinitSets(gpa: Allocator, sets: []bitmap.Bitmap) void {
 /// Past every document of a segment.
 const done = std.math.maxInt(u32);
 
-/// The best hits so far.
+/// The best hits a task holds.
 const Best = struct {
+    /// The caller's, for what `finish` gives.
+    gpa: Allocator,
     held: best_of.Of(Hit, ranksBefore),
     after: ?Hit = null,
+    shared: *Shared,
+    /// The segment being walked.
+    place: u32 = 0,
 
-    fn deinit(b: *Best) void {
-        b.held.deinit();
-    }
-
-    /// The score a hit must pass to enter, once full: the worst held.
+    /// The score a hit of the segment being walked must pass to be of use,
+    /// once it must pass any.
+    ///
+    /// One that only ties the worst hit held ranks after it if it comes later
+    /// in the snapshot, as every document of a later segment does and, where
+    /// they are walked in order, of the same one. Of an earlier segment it
+    /// ranks before. What another task holds may be of any segment, so a hit
+    /// need only reach that: it must pass the score below it.
     fn threshold(b: *const Best) ?f32 {
         const items = b.held.heap.items;
-        return if (items.len == b.held.top) items[0].score else null;
+        const own: ?f32 = if (items.len < b.held.top) null else if (items[0].segment <= b.place) items[0].score else below(items[0].score);
+        const others = below(b.shared.reached() orelse return own);
+        return if (own) |o| @max(o, others) else others;
+    }
+
+    /// The greatest score less than `score`.
+    fn below(score: f32) f32 {
+        return std.math.nextAfter(f32, score, -std.math.inf(f32));
     }
 
     fn add(b: *Best, hit: Hit) Allocator.Error!void {
         // A page goes on from the hit that ended the one before.
         if (b.after) |after| if (!after.before(hit)) return;
+        if (!b.held.takes(hit)) return;
         try b.held.add(hit);
+        const items = b.held.heap.items;
+        if (items.len == b.held.top) b.shared.raise(items[0].score);
     }
 
     fn finish(b: *Best) Allocator.Error![]Hit {
-        _ = b.held.finish();
-        return b.held.heap.toOwnedSlice(b.held.gpa);
+        return b.gpa.dupe(Hit, b.held.finish());
     }
 };
 
@@ -427,6 +640,12 @@ pub const Run = struct {
     tails: usize = 0,
     /// The steps fuzzy terms took through every segment's terms so far.
     fuzzy_steps: u32 = 0,
+    /// The stores of the query's patterns, made as each is first walked.
+    stores: std.array_hash_map.Auto(*const Compiled, *Stores) = .empty,
+    /// Another task's word that this one has no more to do.
+    halted: ?*const std.atomic.Value(bool) = null,
+    /// Whether it stopped at that word.
+    stopped: bool = false,
 
     pub fn init(arena: Allocator, io: Io, snapshot: *const Reader, root: *const Node, limits: Limits) Error!Run {
         const stats: Stats = try .of(arena, snapshot);
@@ -441,6 +660,39 @@ pub const Run = struct {
         };
     }
 
+    /// The same query for another task, on an arena of its own; `r` outlives
+    /// it. It holds nothing `r` has made since `init`.
+    fn fork(r: *const Run, arena: Allocator, halted: ?*const std.atomic.Value(bool)) Run {
+        return .{
+            .arena = arena,
+            .io = r.io,
+            .schema = r.schema,
+            .limits = r.limits,
+            .term_bytes = r.term_bytes,
+            .plan = r.plan,
+            .segment_arena = .init(arena),
+            .halted = halted,
+        };
+    }
+
+    /// Whether the search goes on.
+    fn check(r: *Run) Io.Cancelable!void {
+        if (r.halted) |h| if (h.load(.monotonic)) {
+            r.stopped = true;
+            return error.Canceled;
+        };
+        try r.io.checkCancel();
+    }
+
+    /// The stores `compiled` is walked and searched with here.
+    fn storesOf(r: *Run, compiled: *const Compiled) Allocator.Error!*Stores {
+        if (r.stores.get(compiled)) |stores| return stores;
+        const stores = try r.arena.create(Stores);
+        stores.* = .{ .steps = if (compiled.automaton) |a| try a.cache(r.arena) else null };
+        try r.stores.put(r.arena, compiled, stores);
+        return stores;
+    }
+
     pub fn reset(r: *Run) void {
         _ = r.segment_arena.reset(.retain_capacity);
         r.tails = 0;
@@ -451,7 +703,7 @@ pub const Run = struct {
         r.documents += 1;
         if (r.documents < 64 * block_len) return;
         r.documents = 0;
-        try r.io.checkCancel();
+        try r.check();
     }
 
     /// One more step of a walk of a segment's terms.
@@ -459,7 +711,7 @@ pub const Run = struct {
         r.steps += 1;
         if (r.steps < 4096) return;
         r.steps = 0;
-        try r.io.checkCancel();
+        try r.check();
     }
 
     /// `n` more postings blocks entered.
@@ -467,7 +719,7 @@ pub const Run = struct {
         r.blocks += n;
         if (r.blocks < 64) return;
         r.blocks = 0;
-        try r.io.checkCancel();
+        try r.check();
     }
 
     fn compile(r: *Run, s: *const Reader.Segment) Error!Iter {
@@ -527,7 +779,7 @@ pub const Plan = union(enum) {
     /// prefix `cut` to the longest term.
     prefix: struct { term: Tree.Term, cut: bool },
     fuzzy: struct { field: u32, word: fuzzy.Word },
-    regex: struct { field: u32, compiled: *Compiled },
+    regex: struct { field: u32, compiled: *const Compiled },
     range: Tree.Range,
     /// Their terms as the index holds them.
     between: Tree.Between,
@@ -1429,37 +1681,41 @@ const Near = struct {
     }
 };
 
-/// A regex term query's pattern compiled once for a search, with the stores
-/// its walks and searches use, kept where they are while it runs.
+/// A regex term query's pattern compiled once for a search, whatever tasks
+/// run it, kept where it is while they do.
 const Compiled = struct {
     regex: spectra.Regex,
-    /// The stepping automaton and its store: null where the pattern has none
+    /// The stepping automaton: null where the pattern has none
     /// (no lazy DFA, or a Unicode word boundary), and the walks prune nothing.
     automaton: ?spectra.Automaton = null,
-    steps: ?spectra.Automaton.Cache = null,
-    /// The whole-term searches' store, made the first time one is needed.
-    search: ?spectra.Regex.Cache = null,
 
-    fn of(arena: Allocator, r: Tree.Regex) Error!*Compiled {
+    fn of(arena: Allocator, r: Tree.Regex) Error!*const Compiled {
         const c = try arena.create(Compiled);
         c.* = .{ .regex = spectra.Regex.compile(arena, r.pattern, pattern.options(r.fold)) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Invalid, error.Unsupported, error.TooLarge => aegis.assert.never("the parser compiled the pattern"),
         } };
         c.automaton = c.regex.automaton();
-        if (c.automaton) |a| c.steps = try a.cache(arena);
         return c;
     }
 };
 
+/// What a task walks and searches a pattern with.
+const Stores = struct {
+    /// The stepping automaton's, where there is one.
+    steps: ?spectra.Automaton.Cache,
+    /// The whole-term searches', made the first time one is needed.
+    search: ?spectra.Regex.Cache = null,
+};
+
 /// The documents of every term of the field at `field` in `seg` that the
 /// pattern matches whole: at most `Limits.expansions` terms.
-fn regexOf(r: *Run, seg: *const segment.read.Segment, field_place: u32, compiled: *Compiled) Error!Iter {
+fn regexOf(r: *Run, seg: *const segment.read.Segment, field_place: u32, compiled: *const Compiled) Error!Iter {
     const arena = r.segment_arena.allocator();
     const field = try seg.dictionary.field(field_place) orelse return .{ .kind = .none };
     const key = try arena.alloc(u8, r.term_bytes);
     const frames = try arena.alloc(fst.Fst.Frame, key.len + 1);
-    var matcher: Matcher = .{ .run = r, .compiled = compiled, .states = try arena.alloc(spectra.Automaton.State, key.len + 1) };
+    var matcher: Matcher = .{ .run = r, .compiled = compiled, .stores = try r.storesOf(compiled), .states = try arena.alloc(spectra.Automaton.State, key.len + 1) };
     matcher.begin();
     var addresses: std.ArrayList(segment.terms.Address) = .empty;
     var walk = try field.keys.walk("", key, frames);
@@ -1480,7 +1736,8 @@ fn regexOf(r: *Run, seg: *const segment.read.Segment, field_place: u32, compiled
 /// unbounded store would give.
 const Matcher = struct {
     run: *Run,
-    compiled: *Compiled,
+    compiled: *const Compiled,
+    stores: *Stores,
     /// The state after each byte of the path, the start's first.
     states: []spectra.Automaton.State,
     pruning: bool = false,
@@ -1493,7 +1750,7 @@ const Matcher = struct {
         const a = m.compiled.automaton orelse return;
         // A start state the store cannot give leaves pruning off: every
         // term is then taken by a whole-term search.
-        m.pruning = if (a.start(&m.compiled.steps.?, .{})) |state| p: {
+        m.pruning = if (a.start(&m.stores.steps.?, .{})) |state| p: {
             m.states[0] = state;
             break :p true;
         } else |err| switch (err) {
@@ -1506,7 +1763,7 @@ const Matcher = struct {
         try m.run.walked();
         if (!m.pruning) return true;
         const a = m.compiled.automaton.?;
-        const steps = &m.compiled.steps.?;
+        const steps = &m.stores.steps.?;
         m.stepped += 1;
         const state = a.step(steps, m.states[key.len - 1], key[key.len - 1]) catch |err| switch (err) {
             error.GaveUp => return m.giveUp(),
@@ -1523,8 +1780,8 @@ const Matcher = struct {
             _ = m.giveUp();
         }
         const c = m.compiled;
-        if (c.search == null) c.search = try c.regex.cache(m.run.arena);
-        const found = c.regex.find(&c.search.?, key, .{ .anchored = .both }) catch
+        if (m.stores.search == null) m.stores.search = try c.regex.cache(m.run.arena);
+        const found = c.regex.find(&m.stores.search.?, key, .{ .anchored = .both }) catch
             aegis.assert.never("only a lookaround bounds what a pattern searches, and Rust's syntax has none");
         return found != null;
     }
@@ -1533,7 +1790,7 @@ const Matcher = struct {
     /// states are stale; null where the store gives up.
     fn endState(m: *Matcher, key: []const u8) ?spectra.Automaton.State {
         const a = m.compiled.automaton.?;
-        const steps = &m.compiled.steps.?;
+        const steps = &m.stores.steps.?;
         return a.stepEnd(steps, m.states[key.len]) catch |err| switch (err) {
             error.GaveUp => null,
             error.Stale => if (m.rewalk(key)) a.stepEnd(steps, m.states[key.len]) catch null else null,
@@ -1545,7 +1802,7 @@ const Matcher = struct {
     /// bytes the walk stepped.
     fn rewalk(m: *Matcher, path: []const u8) bool {
         const a = m.compiled.automaton.?;
-        const steps = &m.compiled.steps.?;
+        const steps = &m.stores.steps.?;
         m.states[0] = a.start(steps, .{}) catch return false;
         for (path, 1..) |byte, i| {
             m.rewalked += 1;

@@ -33,7 +33,6 @@ pub const Memory = struct {
 
 gpa: Allocator,
 io: Io,
-number: u64,
 docs: u32,
 from: union(enum) {
     file: Opened,

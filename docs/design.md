@@ -30,6 +30,7 @@ In:
 - A field's terms, by prefix, each with how many documents hold it, in order or the most held first.
 - A document's score explained, clause by clause.
 - Bytes of the caller's own kept in a commit.
+- Documents gathered by several tasks for one writer, and one search's segments walked by several.
 - Updates: add, delete by external id, every document added with it, delete what a query matches, delete
   all, update; `refresh` for visibility in this process, `commit` for durability; merges under a tiered
   policy, run by the program.
@@ -43,11 +44,6 @@ Out, by decision:
 - Marking a snippet's matches up: a snippet is a stranger's text, and only the program knows what it is
   put into and how that is escaped.
 - Aggregations, vectors, distribution.
-
-Not there yet, with the place each has in what follows:
-
-- Indexing on several tasks: each task fills a segment builder of its own, and the writer takes the closed
-  segments; searching in parallel: a sorted search already ranks each segment apart and joins the lists.
 
 ## Index layout
 
@@ -312,13 +308,55 @@ order where it can, so the sections' CRC-32C ride its reads, and refuses to publ
 streams the merged segment, holding the largest term's postings and what it builds in memory, never the
 whole segment.
 
+## Several tasks
+
+**Indexing.** A `Part` is what a writer holds of documents, without the writer: a segment being built, those
+it closed, and the ids it deleted. A task fills one with no lock and no word to another, analysis and
+building being where the time goes, and the writer takes it whole in one call: its segments are added to the
+writer's, and its ids deleted of what the writer held. Nothing is merged or built again.
+
+- **A segment has no number until it is taken.** What a part closes is in memory until a commit, as what the
+  writer closes is, and the number is in the file's header alone, which the commit writes. So no file ever
+  has another's number, a commit syncs each file once, and a crash finds the commit before or this one, as
+  without parts. The crash tests stop such a commit at every write.
+- **A call on a part that fails leaves out its document alone.** The part goes on: a program that lost one
+  document to memory has the rest.
+- **A take is whole or did not happen.** It closes the part's last segment, finds what its ids delete and
+  makes room, all of which may fail and changes nothing the writer shows; then it deletes and adds, which
+  cannot.
+- **The order between parts is the order they are taken in.** A document two parts hold under one id, each by
+  `update`, is the last one's. A program that needs an order of its own gives each id to one part, by its
+  hash or its source.
+
+**Merging beside the writer** is not offered. A merge reads committed segments and names what it wrote in a
+manifest, and only the writer writes manifests: a merge in another task would have to hand its segment back,
+with what was deleted of its sources meanwhile, for the writer to commit. That is worth its price where merges
+are long and commits cannot wait for one; until a program shows it, `mergeStep` between two commits is one
+way to do it, not two.
+
+**Searching.** With `SearchOptions.tasks`, tasks take the snapshot's segments one after another, the longest
+first, each with iterators, stores and a list of best hits of its own over one plan, and the lists are joined.
+The hits are those of one task, bit for bit: a score reads the snapshot's statistics, never another segment.
+
+- **What a task may pass by its own hits and by another's differ by a tie.** Once a task's list is full, a
+  document that only ties the worst of it ranks after it if its segment comes later, so it must score more.
+  Another task's worst score says only that enough hits score that much: a document that ties it may come
+  earlier in the snapshot, so it is passed only when it scores less.
+- **They are started with `async`, not `concurrent`**: where the `Io` has no other task to give, the caller's
+  walks every segment. On an error or a cancel the others stop at their next check, and all have ended when
+  the call returns.
+- **The limits are the search's**, not a task's: the steps of fuzzy terms are counted together.
+
+One search is answered sooner this way at more work in all, since a task passes less by what it has not yet
+heard of. A server with as many searches as cores has nothing to gain, so it is 1 unless asked.
+
 ## Io, memory, cancellation
 
 Every call that reads or writes takes `io` and is canceled at its reads and writes; a search also checks for
 a cancel every 64 postings blocks, every 8192 documents it collects and every 4096 steps through a segment's
 terms, and a merge every MiB written. Files are read positionally, never memory-mapped, so every wait is
 cancelable. There is no shared block cache: each iterator holds its current block in a buffer of its own, so
-concurrent searches share nothing mutable and take no lock. The sections read whole at open (terms, lengths,
+concurrent searches share nothing mutable and take no lock; the tasks of one search share a few counters. The sections read whole at open (terms, lengths,
 ids, columns) have their CRC-32C checked then; postings, positions and stored blocks are read as needed, with
 structural checks on every read. One writer per directory; any number of readers, each a snapshot. Merging is
 never a thread of probe's.

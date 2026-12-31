@@ -15,6 +15,7 @@ const committed = @import("committed.zig");
 const merge = @import("merge.zig");
 const InnerWriter = @import("Writer.zig");
 const InnerReader = @import("Reader.zig");
+const Segments = @import("Segments.zig");
 const query = @import("query.zig");
 const segment = @import("segment.zig");
 
@@ -175,9 +176,8 @@ pub fn Index(comptime Doc: type) type {
             gpa: Allocator,
             limits: Limits,
             inner: InnerWriter,
-            /// Private: the values of a document's fields of several, while
-            /// it is added.
-            several: std.ArrayList(segment.write.Value) = .empty,
+            /// Private: a document's values, while it is added.
+            values: Values = .{},
 
             /// Adds `doc`, copying what it keeps; `FieldTooLong` when its
             /// text passes `Limits.document_bytes` (each value of a field of
@@ -186,7 +186,7 @@ pub fn Index(comptime Doc: type) type {
             /// nothing.
             pub fn add(w: *Writer, io: Io, doc: Doc) AddError!void {
                 var values: [fields.len]segment.write.Value = undefined;
-                try w.documentOf(&doc, &values);
+                try w.values.of(w.gpa, w.limits, &doc, &values);
                 try w.inner.add(io, .{ .id = keyOf(@field(doc, id_name)), .values = &values });
             }
 
@@ -220,7 +220,7 @@ pub fn Index(comptime Doc: type) type {
             /// does; one that fails does neither.
             pub fn update(w: *Writer, io: Io, doc: Doc) AddError!void {
                 var values: [fields.len]segment.write.Value = undefined;
-                try w.documentOf(&doc, &values);
+                try w.values.of(w.gpa, w.limits, &doc, &values);
                 try w.inner.update(io, .{ .id = keyOf(@field(doc, id_name)), .values = &values });
             }
 
@@ -229,6 +229,28 @@ pub fn Index(comptime Doc: type) type {
             /// added, for the next refresh or commit.
             pub fn refresh(w: *Writer, io: Io) FlushError!void {
                 try w.inner.refresh(io);
+            }
+
+            /// An empty part, for another task to fill while this one does
+            /// what it likes with the writer.
+            pub fn part(w: *const Writer) Part {
+                return .{ .gpa = w.gpa, .limits = w.limits, .inner = w.inner.part() };
+            }
+
+            /// Takes everything `from` holds, once its task is done with it:
+            /// its documents as if they were added now, in the order they
+            /// were added to it, and what it deleted or replaced deleted of
+            /// the writer's. Of two parts with a document of one id the one
+            /// taken last has the last word, so parts of ids that differ may
+            /// be taken in any order. `from` is empty then, and may be
+            /// filled again.
+            ///
+            /// One that fails takes nothing and deletes nothing, and `from`
+            /// holds what it held, for another call. What is taken is in
+            /// memory until the next `commit` writes it, as what `add`
+            /// brings is.
+            pub fn take(w: *Writer, io: Io, from: *Part) FlushError!void {
+                try w.inner.segments.take(io, &from.inner);
             }
 
             /// Keeps a copy of `bytes` in the index with what it holds:
@@ -266,14 +288,65 @@ pub fn Index(comptime Doc: type) type {
             /// Lets the lock go; what is not committed is dropped.
             pub fn deinit(w: *Writer, io: Io) void {
                 w.inner.deinit(io);
-                w.several.deinit(w.gpa);
+                w.values.several.deinit(w.gpa);
                 w.gpa.destroy(w);
             }
+        };
+
+        /// Documents gathered beside the writer, by a task of its own, to be
+        /// taken by it (`Writer.take`): several tasks, each filling a part,
+        /// index as many documents at once. `Writer.part` gives one. It is
+        /// one task's at a time and shares nothing with the writer but its
+        /// allocator, which several tasks may use only if it allows it.
+        ///
+        /// A call that fails, for memory or for the document, leaves out that
+        /// document alone: the part holds what it held and goes on.
+        pub const Part = struct {
+            gpa: Allocator,
+            limits: Limits,
+            inner: Segments,
+            /// Private: as the writer's.
+            values: Values = .{},
+
+            /// Adds `doc`, as `Writer.add` does.
+            pub fn add(p: *Part, io: Io, doc: Doc) AddError!void {
+                var values: [fields.len]segment.write.Value = undefined;
+                try p.values.of(p.gpa, p.limits, &doc, &values);
+                try p.inner.add(io, .{ .id = keyOf(@field(doc, id_name)), .values = &values });
+            }
+
+            /// Deletes every document of `id` added to the part before, and,
+            /// when the writer takes the part, every one the writer holds
+            /// then. The id is kept until it does.
+            pub fn delete(p: *Part, id: Id) AddError!void {
+                try p.inner.delete(keyOf(id));
+            }
+
+            /// Deletes the documents of `doc`'s id, as `delete` does, then
+            /// adds `doc`; one that fails does neither.
+            pub fn update(p: *Part, io: Io, doc: Doc) AddError!void {
+                var values: [fields.len]segment.write.Value = undefined;
+                try p.values.of(p.gpa, p.limits, &doc, &values);
+                try p.inner.update(io, .{ .id = keyOf(@field(doc, id_name)), .values = &values });
+            }
+
+            /// Frees it; what the writer did not take is dropped.
+            pub fn deinit(p: *Part) void {
+                p.inner.deinit();
+                p.values.several.deinit(p.gpa);
+                p.* = undefined;
+            }
+        };
+
+        /// A document's values as a segment takes them.
+        const Values = struct {
+            /// Those of its fields of several, while it is added.
+            several: std.ArrayList(segment.write.Value) = .empty,
 
             /// `doc`'s values by field in `out`, valid until the next
             /// document's; `FieldTooLong` when it passes what a document
             /// holds.
-            fn documentOf(w: *Writer, doc: *const Doc, out: *[fields.len]segment.write.Value) (error{FieldTooLong} || Allocator.Error)!void {
+            fn of(v: *Values, gpa: Allocator, limits: Limits, doc: *const Doc, out: *[fields.len]segment.write.Value) (error{FieldTooLong} || Allocator.Error)!void {
                 var held: u64 = 0;
                 // Past the gaps between a field's texts, a place in it is
                 // still a `u32`.
@@ -285,37 +358,37 @@ pub fn Index(comptime Doc: type) type {
                         .one => if (f.value == .bytes) {
                             held += value.len;
                         },
-                        .optional => if (value) |v| if (f.value == .bytes) {
-                            held += v.len;
+                        .optional => if (value) |one| if (f.value == .bytes) {
+                            held += one.len;
                         },
                         .many => {
                             count += value.len;
                             held += @as(u64, value.len) * segment.store.value_bytes;
                             places += @as(u64, value.len) * (segment.write.text_gap + 1);
-                            if (f.value == .bytes) for (value) |v| {
-                                held += v.len;
+                            if (f.value == .bytes) for (value) |one| {
+                                held += one.len;
                             };
                         },
                     }
                 }
-                if (held > @min(w.limits.document_bytes, segment.store.max_document_bytes)) return error.FieldTooLong;
+                if (held > @min(limits.document_bytes, segment.store.max_document_bytes)) return error.FieldTooLong;
                 if (places > std.math.maxInt(u32) - held) return error.FieldTooLong;
                 switch (keyOf(@field(doc.*, id_name))) {
                     .integer => {},
-                    .text => |id| if (id.len > w.limits.id_bytes) return error.FieldTooLong,
+                    .text => |id| if (id.len > limits.id_bytes) return error.FieldTooLong,
                 }
                 // Room first, so the values stay where they are.
-                w.several.clearRetainingCapacity();
-                try w.several.ensureTotalCapacity(w.gpa, count);
+                v.several.clearRetainingCapacity();
+                try v.several.ensureTotalCapacity(gpa, count);
                 inline for (fields, 0..) |f, i| {
                     const value = @field(doc.*, f.name);
                     out[i] = switch (f.arity) {
                         .one => valueOf(f, value),
-                        .optional => if (value) |v| valueOf(f, v) else .none,
+                        .optional => if (value) |one| valueOf(f, one) else .none,
                         .many => several: {
-                            const start = w.several.items.len;
-                            for (value) |v| w.several.appendAssumeCapacity(valueOf(f, v));
-                            break :several .{ .many = w.several.items[start..] };
+                            const start = v.several.items.len;
+                            for (value) |one| v.several.appendAssumeCapacity(valueOf(f, one));
+                            break :several .{ .many = v.several.items[start..] };
                         },
                     };
                 }
@@ -384,6 +457,15 @@ pub fn Index(comptime Doc: type) type {
             /// the total is at least this many (Lucene's total hits
             /// threshold); `maxInt` counts all.
             count_up_to: u64 = 1000,
+            /// The most tasks to walk the snapshot's segments with, the
+            /// caller's among them: a segment is one task's, so more than
+            /// there are segments is as many. The hits and the total are the
+            /// same whatever it is. More than 1 is for a search that must
+            /// answer sooner, at more work in all, and asks of the reader's
+            /// allocator that several tasks may use it. They are the `io`'s
+            /// (`Io.Group.async`): where it has none to give, the caller's
+            /// walks them all, and none is left when `search` returns.
+            tasks: aegis.int.Ranged(u32, 1, 256) = .literal(1),
         };
 
         /// What `Reader.facets` counts of one field, whose values are `T`s.
@@ -558,10 +640,10 @@ pub fn Index(comptime Doc: type) type {
                     break :a c.last;
                 } else null;
                 var report: query.exec.Report = .{};
-                const found = try query.exec.search(r.gpa, io, &r.inner, &q.tree.root, .{ .top = options.top.raw(), .limits = r.limits, .order = order, .after = after, .report = &report });
+                const found = try query.exec.search(r.gpa, io, &r.inner, &q.tree.root, .{ .top = options.top.raw(), .limits = r.limits, .order = order, .after = after, .tasks = options.tasks.raw(), .report = &report });
                 defer r.gpa.free(found);
                 const n = if (report.pruned)
-                    try query.exec.countUpTo(r.gpa, io, &r.inner, &q.tree.root, r.limits, options.count_up_to)
+                    try query.exec.countUpTo(r.gpa, io, &r.inner, &q.tree.root, r.limits, options.count_up_to, options.tasks.raw())
                 else
                     report.scored;
                 const total: Total = if (n > options.count_up_to) .{ .value = options.count_up_to, .relation = .at_least } else .{ .value = n, .relation = .exact };
@@ -760,14 +842,14 @@ pub fn Index(comptime Doc: type) type {
             }
 
             fn refOf(r: *const Reader, index: u32) SegmentRef {
-                return .{ .generation = r.inner.generation, .snapshot = r.inner.serial, .index = index, .number = r.inner.segments[index].number() };
+                return .{ .generation = r.inner.generation, .snapshot = r.inner.serial, .index = index, .number = r.inner.segments[index].number };
             }
 
             /// `StaleHit` unless `ref` is of this snapshot.
             fn check(r: *const Reader, ref: SegmentRef) error{StaleHit}!void {
                 if (ref.generation != r.inner.generation or ref.snapshot != r.inner.serial) return error.StaleHit;
                 if (ref.index >= r.inner.segments.len) return error.StaleHit;
-                if (r.inner.segments[ref.index].number() != ref.number) return error.StaleHit;
+                if (r.inner.segments[ref.index].number != ref.number) return error.StaleHit;
             }
         };
 

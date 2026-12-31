@@ -60,6 +60,7 @@ pub const Deletions = union(enum) {
 
 /// A segment of the snapshot, and its deleted documents in it.
 pub const Segment = struct {
+    number: u64,
     held: Held.Handle,
     deleted: ?bitmap.Bitmap,
     deleted_count: u32,
@@ -67,10 +68,6 @@ pub const Segment = struct {
 
     pub fn read(s: *const Segment) *const segment.read.Segment {
         return s.held.get().read();
-    }
-
-    pub fn number(s: *const Segment) u64 {
-        return s.held.get().number;
     }
 
     pub fn docs(s: *const Segment) u32 {
@@ -198,7 +195,7 @@ fn attempt(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, op
 /// writer's snapshot holds in memory may share its number with another.
 fn segmentOf(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, options: Options, entry: Manifest.Segment, previous: []const Segment) AttemptError!Segment {
     const before: ?*const Segment = for (previous) |*p| {
-        if (p.number() == entry.number and p.held.get().from == .file) break p;
+        if (p.number == entry.number and p.held.get().from == .file) break p;
     } else null;
     var held: Held.Handle = if (before) |p| p.held.retain() else held: {
         var o = Opened.open(gpa, io, dir, schema, options.id, entry, segment.store.maxBlock(schema, options.document_bytes)) catch |err| {
@@ -206,7 +203,7 @@ fn segmentOf(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, 
             return found(err);
         };
         errdefer o.deinit(gpa, io);
-        break :held try .create(gpa, .{ .gpa = gpa, .io = io, .number = entry.number, .docs = entry.docs, .from = .{ .file = o } });
+        break :held try .create(gpa, .{ .gpa = gpa, .io = io, .docs = entry.docs, .from = .{ .file = o } });
     };
     errdefer held.release();
     if (held.get().docs != entry.docs) return error.Corrupt;
@@ -219,6 +216,7 @@ fn segmentOf(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, 
             return found(err);
         };
     return .{
+        .number = entry.number,
         .held = held,
         .deleted = deleted,
         .deleted_count = if (entry.deletions) |d| d.count else 0,

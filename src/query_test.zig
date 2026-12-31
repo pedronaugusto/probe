@@ -301,7 +301,28 @@ fn expectHits(r: *const Reader, ref: reference.Snapshot, root: *const Node, top:
         const exact = (try ref.score64(gpa, root, doc)).?;
         try testing.expect(@abs(@as(f64, b.score) - exact) <= 1e-5 * @abs(exact));
     }
+    try expectOnTasks(r, root, .{ .top = top, .wand = wand }, got);
     return report;
+}
+
+/// Three tasks give the hits one gives, bit for bit: side by side, and in
+/// turn, the caller's running each of them, where one meets the segments
+/// longest first with the hits of a later one held.
+fn expectOnTasks(r: *const Reader, root: *const Node, options: exec.Options, want: []const exec.Hit) !void {
+    const gpa = testing.allocator;
+    var alone: std.Io.Threaded = .init_single_threaded;
+    for ([_]std.Io{ io, alone.io() }) |on| {
+        var o = options;
+        o.tasks = 3;
+        const got = try exec.search(gpa, on, r, root, o);
+        defer gpa.free(got);
+        try expect.equal(want.len, got.len);
+        for (want, got) |a, b| {
+            try expect.equal(a.segment, b.segment);
+            try expect.equal(a.doc, b.doc);
+            try expect.equal(@as(u32, @bitCast(a.score)), @as(u32, @bitCast(b.score)));
+        }
+    }
 }
 
 /// The page after the reference's hit `k` is the reference's hits from
@@ -320,6 +341,7 @@ fn expectPage(r: *const Reader, ref: reference.Snapshot, root: *const Node, top:
         try expect.equal(a.doc, b.doc);
         try expect.equal(@as(u32, @bitCast(a.score)), @as(u32, @bitCast(b.score)));
     }
+    try expectOnTasks(r, root, .{ .top = top, .wand = wand, .after = want[k] }, got);
 }
 
 fn matchesReference(id_kind: IdKind, case: *shakedown.Case) anyerror!void {
@@ -364,11 +386,13 @@ fn expectSorted(s: *shakedown.Source, r: *const Reader, ref: reference.Snapshot,
     const first = try exec.search(gpa, io, r, root, .{ .top = top, .order = by });
     defer gpa.free(first);
     try expect.equalSlices(exec.Hit, want[0..@min(want.len, top)], first);
+    try expectOnTasks(r, root, .{ .top = top, .order = by }, first);
     if (want.len == 0) return;
     const at = gen.intRange(s, usize, 0, @min(want.len, top) - 1);
     const page = try exec.search(gpa, io, r, root, .{ .top = top, .order = by, .after = want[at] });
     defer gpa.free(page);
     try expect.equalSlices(exec.Hit, want[at + 1 ..][0..@min(want.len - at - 1, top)], page);
+    try expectOnTasks(r, root, .{ .top = top, .order = by, .after = want[at] }, page);
 }
 
 /// Each clause explained as the reference has it: whether it matches the
@@ -403,7 +427,10 @@ fn expectQueries(arena: std.mem.Allocator, s: *shakedown.Source, r: *const Reade
         _ = try expectHits(r, ref, &root, top, wand);
         try expectPage(r, ref, &root, top, wand, gen.intRange(s, u32, 0, 20));
         try expectSorted(s, r, ref, &root, gen.intRange(s, u32, 1, 50));
-        try expect.equal(try ref.count(gpa, &root), try exec.count(gpa, io, r, &root, .{}));
+        const matched = try ref.count(gpa, &root);
+        try expect.equal(matched, try exec.count(gpa, io, r, &root, .{}));
+        const most = gen.intRange(s, u64, 0, matched + 1);
+        for ([_]u32{ 1, 3 }) |tasks| try expect.equal(@min(matched, most + 1), try exec.countUpTo(gpa, io, r, &root, .{}, most, tasks));
         const segments = r.segments.len;
         if (segments == 0) continue;
         const place = gen.intRange(s, u32, 0, @intCast(segments - 1));
@@ -632,6 +659,45 @@ test "a fuzzy term scores by its nearest term, and is held to its steps and its 
     try expect.equal(@as(u64, 4), try exec.count(gpa, io, &r, &.{ .@"or" = &.{ root, root } }, .{ .fuzzy_steps = 2 * steps }));
 }
 
+test "the tasks of a search share its fuzzy steps, and one that fails or is canceled ends them all" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var w: Writer = try .open(gpa, io, tmp.dir, &schema, .{ .durability = .none });
+    defer w.deinit(io);
+    for ([_][]const u8{ "merit", "verger merge", "merg marge", "emrge", "mirror" }, 0..) |t, d| {
+        try add(&w, .{ .id = d, .body = t, .title = "", .tag = "a", .n = 0 }, d, false);
+        try w.refresh(io);
+    }
+    var r = try w.reader();
+    defer r.deinit();
+    const root: Node = .{ .fuzzy = .{ .field = body, .bytes = "merge", .edits = 2 } };
+    var steps: u32 = 1;
+    while (steps < 1000) : (steps += 1) {
+        if (exec.count(gpa, io, &r, &root, .{ .fuzzy_steps = steps })) |_| break else |err| try expect.equal(error.TooManyTerms, err);
+    }
+    var alone: std.Io.Threaded = .init_single_threaded;
+    for ([_]std.Io{ io, alone.io() }) |on| for ([_]u32{ 2, 5, 9 }) |tasks| {
+        // As many as one task takes, and one too few.
+        const hits = try exec.search(gpa, on, &r, &root, .{ .tasks = tasks, .limits = .{ .fuzzy_steps = steps } });
+        defer gpa.free(hits);
+        try expect.equal(@as(usize, 4), hits.len);
+        try expect.failure(error.TooManyTerms, exec.search(gpa, on, &r, &root, .{ .tasks = tasks, .limits = .{ .fuzzy_steps = steps - 1 } }));
+    };
+    // Memory that runs out at each allocation in turn, whichever task's it is.
+    var nth: usize = 0;
+    while (true) : (nth += 1) {
+        var failing: testing.FailingAllocator = .init(gpa, .{ .fail_index = nth });
+        const hits = exec.search(failing.allocator(), alone.io(), &r, &root, .{ .tasks = 3 }) catch |err| {
+            try expect.equal(error.OutOfMemory, err);
+            continue;
+        };
+        failing.allocator().free(hits);
+        break;
+    }
+    try testing.expect(nth > 3);
+}
+
 test "a search canceled as it walks a segment's terms for a pattern stops there" {
     const gpa = testing.allocator;
     var tmp = testing.tmpDir(.{ .iterate = true });
@@ -658,6 +724,8 @@ test "a search canceled as it walks a segment's terms for a pattern stops there"
         try expect.equal(@as(u64, 0), try exec.count(gpa, io, &r, &root, .{}));
         try fio.setPlan(&.{.{ .at = .{ .nth = .{ .call = .checkCancel, .n = 1 } }, .fault = .cancel }});
         try expect.failure(error.Canceled, exec.count(gpa, fio.io(), &r, &root, .{}));
+        try fio.setPlan(&.{.{ .at = .{ .nth = .{ .call = .checkCancel, .n = 1 } }, .fault = .cancel }});
+        try expect.failure(error.Canceled, exec.search(gpa, fio.io(), &r, &root, .{ .tasks = 2 }));
         try fio.setPlan(&.{});
     }
 }

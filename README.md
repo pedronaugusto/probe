@@ -143,6 +143,10 @@ typed, .order = .documents })` gives the words that start with what was typed, t
 first. `Builder.like` finds the documents most like a text, and `r.explain(io, &q, hit)` says what each
 clause made of a hit.
 
+To index on several tasks, give each a `w.part()` to fill and take it with `w.take(io, &part)`: a part has
+`add`, `update` and `delete` as the writer does. A search with `.tasks = .literal(4)` walks a large index's
+segments on as many tasks, for the same hits. Both need an allocator that several tasks may use.
+
 `w.setNote(bytes)` keeps bytes of your own in the commits that follow, up to `Limits.note_bytes`, and
 `r.note()` gives them back: how far you had read what you index, to go on from there after a crash.
 

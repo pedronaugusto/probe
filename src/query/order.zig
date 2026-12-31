@@ -226,7 +226,20 @@ pub const Sorter = struct {
     /// Ends the segment entered.
     pub fn leave(s: *Sorter) Error!void {
         if (!s.texts or s.held.heap.items.len == 0) return;
-        const rows = s.held.finish();
+        try s.join(s.held.finish());
+        s.held.heap.clearRetainingCapacity();
+    }
+
+    /// Takes what `other` holds, a sorter of the same search that left other
+    /// segments of the snapshot; what it holds is used by this one until it
+    /// is spent.
+    pub fn absorb(s: *Sorter, other: *Sorter) Error!void {
+        if (s.texts) return s.join(other.best);
+        for (other.held.heap.items) |row| try s.held.add(row);
+    }
+
+    /// Joins `rows`, in order, to the best of the segments left.
+    fn join(s: *Sorter, rows: []Row) Error!void {
         var one: Side = try .init(s, s.best);
         var two: Side = try .init(s, rows);
         const out = try s.a.alloc(Row, @min(s.held.top, s.best.len + rows.len));
@@ -239,7 +252,6 @@ pub const Sorter = struct {
         // What was not taken leaves its keys to the hits after it.
         for ([_]*const Side{ &one, &two }) |side| for (side.rows[side.at..]) |row| try s.spare.append(s.a, row.values);
         s.best = out;
-        s.held.heap.clearRetainingCapacity();
     }
 
     /// The best hits, in order, which the caller frees with `gpa`; the
