@@ -983,7 +983,7 @@ fn queryDamaged(s: *shakedown.Source, arena: std.mem.Allocator, owned: std.Array
     };
     var seg_owned = true;
     defer if (seg_owned) seg.deinit(gpa);
-    var held: Held.Handle = try .create(gpa, .{ .gpa = gpa, .io = io, .number = 1, .docs = docs, .from = .{ .memory = .{ .file = file, .segment = seg } } });
+    var held: Held.Handle = try .create(gpa, .{ .gpa = gpa, .io = io, .docs = docs, .from = .{ .memory = .{ .file = file, .segment = seg } } });
     file_owned = false;
     seg_owned = false;
     defer held.release();

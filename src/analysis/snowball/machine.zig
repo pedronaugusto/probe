@@ -244,6 +244,10 @@ pub fn Stemmer(comptime source: []const u8) type {
                     @memcpy(string.bytes[0..string.len], m.text[m.bra..m.ket]);
                 },
                 .insert, .attach => try m.insert(comptime constant(node.text), (node.does == .insert) != back),
+                .insert_string, .attach_string => {
+                    const string = &m.strings[node.named];
+                    try m.insert(string.bytes[0..string.len], (node.does == .insert_string) != back);
+                },
 
                 .pass => {},
                 .refuse => return false,

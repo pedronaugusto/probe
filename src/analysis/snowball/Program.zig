@@ -129,6 +129,10 @@ pub const Node = struct {
         insert,
         /// A text put in, and not gone past.
         attach,
+        /// This string put in, and gone past.
+        insert_string,
+        /// This string put in, and not gone past.
+        attach_string,
 
         pass,
         refuse,

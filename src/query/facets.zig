@@ -14,7 +14,6 @@
 //!
 //! This file is internal. `probe.zig` is the package.
 const std = @import("std");
-const aegis = @import("aegis");
 const Tree = @import("Tree.zig");
 const exec = @import("exec.zig");
 const best = @import("best.zig");

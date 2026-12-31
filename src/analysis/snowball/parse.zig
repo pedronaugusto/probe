@@ -370,11 +370,17 @@ const Parser = struct {
             },
             .arrow_out => return p.naming(.keep, back, try p.nameOf(.string)),
             .all_insert, .all_attach => {
-                const text = try p.take();
-                if (text.kind != .string) return error.Syntax;
-                const made = try p.node(if (token.kind == .all_insert) .insert else .attach, back);
-                p.out.nodes[made].text = text.text;
-                return made;
+                const goes_past = token.kind == .all_insert;
+                const what = try p.take();
+                switch (what.kind) {
+                    .string => {
+                        const made = try p.node(if (goes_past) .insert else .attach, back);
+                        p.out.nodes[made].text = what.text;
+                        return made;
+                    },
+                    .name => return p.naming(if (goes_past) .insert_string else .attach_string, back, try p.find(what.text, .string)),
+                    else => return error.Syntax,
+                }
             },
             .all_true => return p.node(.pass, back),
             .all_false => return p.node(.refuse, back),
@@ -540,6 +546,7 @@ const Parser = struct {
     fn order(p: *Parser, cases: []Program.Case, back: bool) Error!void {
         const Order = struct {
             out: *const Program,
+            cases: []Program.Case,
             back: bool,
 
             fn byte(o: @This(), text: Text, i: usize) u8 {
@@ -547,7 +554,13 @@ const Parser = struct {
                 return bytes[if (o.back) bytes.len - 1 - i else i];
             }
 
-            fn lessThan(o: @This(), a: Program.Case, b: Program.Case) bool {
+            pub fn swap(o: @This(), a: usize, b: usize) void {
+                std.mem.swap(Program.Case, &o.cases[a], &o.cases[b]);
+            }
+
+            pub fn lessThan(o: @This(), at: usize, other_at: usize) bool {
+                const a = o.cases[at];
+                const b = o.cases[other_at];
                 for (0..@min(a.text.len, b.text.len)) |i| {
                     const one = o.byte(a.text, i);
                     const other = o.byte(b.text, i);
@@ -562,8 +575,9 @@ const Parser = struct {
                 return true;
             }
         };
-        const o: Order = .{ .out = p.out, .back = back };
-        std.mem.sortUnstable(Program.Case, cases, o, Order.lessThan);
+        const o: Order = .{ .out = p.out, .cases = cases, .back = back };
+        // By places: the compiler sorts, and a sort of values cannot hold what it is still making.
+        std.sort.pdqContext(0, cases.len, o);
         for (cases, 0..) |*case, i| {
             if (i == 0) continue;
             // One that it begins with is before it, and is one the case before
