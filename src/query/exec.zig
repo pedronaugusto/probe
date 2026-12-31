@@ -250,7 +250,7 @@ fn Worker(comptime Work: type) type {
             // Each segment's steps are its own whoever walks it, so the sum
             // passes the limit in any order or in none.
             const steps: Shared.Steps = .fromRaw(run.fuzzy_steps - before);
-            if (steps.raw() != 0) {
+            if (!steps.eql(.fromRaw(0))) {
                 const all = Shared.sum(w.shared.fuzzy_steps.fetchAddWrapping(steps, .monotonic), steps);
                 if (all.compare(.fromRaw(run.limits.fuzzy_steps)) == .gt) return error.TooManyTerms;
             }
