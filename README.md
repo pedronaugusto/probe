@@ -124,7 +124,8 @@ const Folded = Chain(.{ probe.analysis.Words, probe.analysis.Casefold, probe.ana
 ```
 <!-- END GENERATED -->
 
-There are stages for stop words, synonyms, n-grams and the starts of words, and a stage of your own is
+There are stages for stems in 36 languages (`Stem(.english)`: `houses` finds `housing`), stop words,
+synonyms, n-grams and the starts of words, and a stage of your own is
 a type with a `map` or an `Over` (`Chain` says how). An index records the names of its stages, and is
 not opened with others.
 
@@ -185,4 +186,6 @@ It does not build for 32-bit x86.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The stemmers in src/analysis/snowball/algorithms are
+[Snowball](https://snowballstem.org)'s, version 3.2.1, under its BSD licence
+(LICENSES/snowball-BSD.txt).

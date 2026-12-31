@@ -96,6 +96,10 @@ pub const analysis = struct {
     pub const Casefold = stages.Casefold;
     /// A stage: Latin and Greek letters without their accents.
     pub const Accents = stages.Accents;
+    /// A stage: a word's stem in its language, `hous` of `houses`.
+    pub const Stem = stages.Stem;
+    /// The languages `Stem` has.
+    pub const Language = stages.Language;
     /// A stage: a word's parts beside it, `parse` and `span` of `parseSpan`.
     pub const Identifiers = stages.Identifiers;
     /// A stage that drops the words of a list.

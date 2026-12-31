@@ -11,6 +11,7 @@ test {
     _ = @import("schema_test.zig");
     _ = @import("analysis_test.zig");
     _ = @import("chain_test.zig");
+    _ = @import("stem_test.zig");
     _ = @import("segment_files_test.zig");
     _ = @import("postings_test.zig");
     _ = @import("positions_test.zig");

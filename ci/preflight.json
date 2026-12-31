@@ -1,9 +1,11 @@
 {
-  "site": {"description": "Full-text search for Zig: an inverted index of immutable segments with BM25 ranking, term, phrase and prefix queries, crash-safe commits", "category": "storage", "license": "MIT"},
+  "site": {"description": "Full-text search for Zig: an inverted index of immutable segments with BM25 ranking, term, phrase and prefix queries, crash-safe commits", "category": "storage", "license": "MIT AND BSD-3-Clause"},
   "test_dependencies": [
     "shakedown"
   ],
-  "shipped": {},
+  "shipped": {
+    "LICENSES": "the BSD licence of Snowball, whose stemmers src/analysis/snowball/algorithms holds, which asks that it travel with copies of them"
+  },
   "layout_exceptions": {},
   "docs": {
     "zig build docs -- quickstart": {

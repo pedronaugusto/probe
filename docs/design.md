@@ -33,6 +33,7 @@ In:
 Out, by decision:
 
 - Lists of stop words or synonyms: they are a language's or a program's, so the caller gives them.
+- A stemmer for Thai, Chinese, Japanese or Korean: their words are not stemmed, and Snowball has none.
 - Dictionary segmentation (Thai, Lao, Khmer, Myanmar, Chinese, Japanese): such text is indexed by UAX
   #29 words, code points for ideographs, and a query still finds it as a phrase.
 - Marking a snippet's matches up: a snippet is a stranger's text, and only the program knows what it is
@@ -41,7 +42,6 @@ Out, by decision:
 
 Not there yet, with the place each has in what follows:
 
-- Stemming by language: a stage of an analysis, `map` from a term to its stem.
 - Indexing on several tasks: each task fills a segment builder of its own, and the writer takes the closed
   segments; searching in parallel: a sorted search already ranks each segment apart and joins the lists.
 - A field's terms by prefix with counts: the dictionary's walk, each term's document count at the head of
@@ -119,8 +119,8 @@ stays until the last handle closes, which is harmless since names are never reus
 
 An analysis is a type: a tokenizer and the stages after it, `Chain(.{ Words, Casefold, Stop(&words) })`.
 A tokenizer cuts a text into tokens, each a term with its position and its bytes in the text. A stage is
-of one of two forms. `map` makes one term of one, or none; case folding and accents are such, and so
-would a stemmer be. `Over(Inner)` is an iterator over the one before it, and adds or drops tokens; stop
+of one of two forms. `map` makes one term of one, or none; case folding, accents and
+stemming are such. `Over(Inner)` is an iterator over the one before it, and adds or drops tokens; stop
 words, synonyms, n-grams and an identifier's parts are such. Only a `map` can be put to a prefix or a
 fuzzy term, which are pieces of words and not words, and that is why the two are apart. The two analyses
 probe names are chains of the same parts, composed at compile time, so a field that uses one runs the
@@ -129,6 +129,18 @@ code it ran before.
 A stop word leaves its position empty, so a phrase still knows the distance across it. A synonym is
 emitted at its word's position. An n-gram is at the position of its first letter, the longest last, and
 of several tokens at one position the last stands for them in a query, as with an identifier's parts.
+
+**Stemming.** `Stem(.english)` runs Snowball's stemmer for the language, from Snowball's own source: the
+files under src/analysis/snowball/algorithms are its version 3.2.1 as it was published, and none is
+changed. The one a chain names is read by the compiler into tables, and each command becomes a function,
+so nothing is generated beside the sources, nothing is interpreted while a word is stemmed, and a program
+carries the languages it names and no other. Porter's first English stemmer, Lovins' and the older Dutch
+one are left out for what replaced them, and Azerbaijani, which Snowball does not build by default.
+
+It is a `map`, so the start of a word is stemmed as a word is: otherwise `houses*` would miss `hous`,
+which is what `houses` was indexed as. A word never fails: one of more than 255 bytes, one that
+would grow past 512 and one of which nothing would be left stay as they are. Its identity has a hash of
+the source, so an index written with another version of a stemmer is not opened with this one.
 
 A chain names itself: its parts' names in order, a list's with a hash of its words. The manifest records
 the name, and an index written with another is `SchemaMismatch` that gives both. A caller's own part

@@ -9,6 +9,7 @@ const xenoglyph = @import("xenoglyph");
 const Analyzer = @import("../Analyzer.zig");
 const words = @import("words.zig");
 const identifier = @import("identifier.zig");
+const machine = @import("snowball/machine.zig");
 
 const Token = Analyzer.Token;
 
@@ -121,6 +122,88 @@ pub const Accents = struct {
         return out[0..len];
     }
 };
+
+/// The languages probe has a stemmer for.
+pub const Language = enum {
+    arabic,
+    armenian,
+    basque,
+    catalan,
+    czech,
+    danish,
+    dutch,
+    /// English as it was written from about 1500 to 1700.
+    earlymodernenglish,
+    english,
+    esperanto,
+    estonian,
+    finnish,
+    french,
+    german,
+    greek,
+    hindi,
+    hungarian,
+    indonesian,
+    irish,
+    italian,
+    lithuanian,
+    nepali,
+    norwegian,
+    persian,
+    polish,
+    portuguese,
+    romanian,
+    russian,
+    serbian,
+    sesotho,
+    spanish,
+    swedish,
+    tamil,
+    turkish,
+    ukrainian,
+    yiddish,
+};
+
+/// A stage: each term's stem, so `houses`, `housing` and `house` are one
+/// term, `hous`. A stem is no word, and is not to be shown. The stemmers are
+/// Snowball's, version 3.2.1 (snowballstem.org), one for a language.
+///
+/// They read words as they are written in lower case, so this comes after
+/// `Casefold`; they know a language's accents, so it comes before `Accents`.
+/// A `Stop` before it has the words as they are, one after it their stems.
+/// A typographic apostrophe (U+2019) is read as the plain one.
+///
+/// A prefix in a query is stemmed too: what `hous*` and `houses*` find are
+/// stems, and `housi*` is no stem and finds nothing. A word of more than 255
+/// bytes, and one the stemmer would leave nothing of, stays as it is.
+pub fn Stem(comptime language: Language) type {
+    const source = @embedFile("snowball/algorithms/" ++ @tagName(language) ++ ".sbl");
+    return struct {
+        pub const identity = "stem " ++ @tagName(language) ++ " " ++ hashOf(&.{&.{source}});
+
+        const Stemmer = machine.Stemmer(source);
+
+        pub fn map(term: []const u8, out: []u8) []const u8 {
+            var plain: [machine.max_word]u8 = undefined;
+            var stem: [machine.room]u8 = undefined;
+            const word = withPlainApostrophes(term, &plain) orelse return term;
+            const cut = words.cut(Stemmer.stem(word, &stem) orelse return term, out.len);
+            @memcpy(out[0..cut.len], cut);
+            return out[0..cut.len];
+        }
+    };
+}
+
+/// `term` with each U+2019 as `'`, in `out` where there is one; null where it
+/// is longer than any word that is stemmed.
+fn withPlainApostrophes(term: []const u8, out: *[machine.max_word]u8) ?[]const u8 {
+    if (term.len > out.len) return null;
+    const typographic = "\u{2019}";
+    if (std.mem.find(u8, term, typographic) == null) return term;
+    const len = std.mem.replacementSize(u8, term, typographic, "'");
+    _ = std.mem.replace(u8, term, typographic, "'", out);
+    return out[0..len];
+}
 
 /// A stage: a word with parts is also each part, `parseSpan` also `parse` and
 /// `span`. The parts take consecutive positions from the word's own, which
