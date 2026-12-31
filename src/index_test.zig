@@ -148,6 +148,7 @@ test "a text finds the documents that share the words that say most about it" {
         "the merge of the segment and the manifest",
         "the disk is full",
         "the Segment merge failed",
+        "the log is empty",
     };
     for (texts, 1..) |t, seq| try w.add(io, entry(seq, 0, "INFO", t));
     try w.refresh(io);

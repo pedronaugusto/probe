@@ -12,7 +12,6 @@ const Tree = @import("Tree.zig");
 const exec = @import("exec.zig");
 const best = @import("best.zig");
 const bm25 = @import("../bm25.zig");
-const Schema = @import("../Schema.zig");
 const Analyzer = @import("../Analyzer.zig");
 const Pipeline = @import("../analysis/Pipeline.zig");
 const words = @import("../analysis/words.zig");

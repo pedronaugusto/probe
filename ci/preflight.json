@@ -4,7 +4,7 @@
     "shakedown"
   ],
   "shipped": {
-    "LICENSES": "the BSD licence of Snowball, whose stemmers src/analysis/snowball/algorithms holds, which asks that it travel with copies of them"
+    "LICENSES": "the BSD licence of Snowball, whose stemmers src/analysis/snowball/programs.zig holds as tables, which asks that it travel with copies of them"
   },
   "layout_exceptions": {},
   "docs": {

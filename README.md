@@ -196,6 +196,6 @@ It does not build for 32-bit x86.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE). The stemmers in src/analysis/snowball/algorithms are
+MIT. See [LICENSE](LICENSE). The stemmers in src/analysis/snowball/programs.zig are
 [Snowball](https://snowballstem.org)'s, version 3.2.1, under its BSD licence
 (LICENSES/snowball-BSD.txt).

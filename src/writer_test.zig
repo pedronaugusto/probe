@@ -16,7 +16,9 @@ const snapshots = @import("reader_test.zig");
 const Manifest = @import("Manifest.zig");
 const Schema = @import("Schema.zig");
 const segment = @import("segment.zig");
+const Segments = @import("Segments.zig");
 const IdKind = @import("ids.zig").Kind;
+const IdKey = @import("ids.zig").Key;
 const reference = @import("testing/reference.zig");
 const query = @import("query.zig");
 
@@ -94,6 +96,41 @@ const Op = enum { add, delete, delete_found, delete_all, update, refresh, commit
 /// The most snapshots a run keeps open at once.
 const max_taken = 4;
 
+/// A part filled beside the writer: its documents, and the ids it deleted,
+/// which are deleted of the writer's when it is taken and not before.
+const Beside = struct {
+    part: Segments,
+    docs: std.ArrayList(Doc) = .empty,
+    gone: [10]bool = @splat(false),
+
+    fn deinit(b: *Beside) void {
+        b.part.deinit();
+        b.docs.deinit(testing.allocator);
+    }
+
+    fn taken(b: *Beside, w: *Writer, current: *std.ArrayList(Doc)) !void {
+        try w.segments.take(io, &b.part);
+        for (b.gone, 0..) |gone, i| if (gone) try deleteFrom(current, i);
+        b.gone = @splat(false);
+        try current.appendSlice(testing.allocator, b.docs.items);
+        b.docs.clearRetainingCapacity();
+    }
+};
+
+/// Adds a document that holds `word` and its serial, in the place of those
+/// of its id where it `updates`, to `segments` and to `docs`.
+fn putInto(segments: *Segments, docs: *std.ArrayList(Doc), key: IdKey, word: []const u8, doc: Doc, updates: bool) !void {
+    if (updates) try deleteFrom(docs, doc.id);
+    var serial_text: [10]u8 = undefined;
+    const values = [_]segment.write.Value{
+        .{ .text = word },
+        .{ .keyword = try std.mem.print(&serial_text, "{d}", .{doc.serial}) },
+    };
+    const written: segment.write.Document = .{ .id = key, .values = &values };
+    if (updates) try segments.update(io, written) else try segments.add(io, written);
+    try docs.append(testing.allocator, doc);
+}
+
 fn againstModel(id_kind: IdKind, case: *shakedown.Case) anyerror!void {
     const s = case.source;
     const gpa = testing.allocator;
@@ -114,13 +151,8 @@ fn againstModel(id_kind: IdKind, case: *shakedown.Case) anyerror!void {
     var committed: std.ArrayList(Doc) = .empty;
     defer committed.deinit(gpa);
     var any_commit = false;
-    // A part filled beside the writer: its documents, and the ids it deleted,
-    // which are deleted of the writer's when it is taken and not before.
-    var part = w.part();
-    defer part.deinit();
-    var parted: std.ArrayList(Doc) = .empty;
-    defer parted.deinit(gpa);
-    var gone_ids: [10]bool = @splat(false);
+    var beside: Beside = .{ .part = w.part() };
+    defer beside.deinit();
     // Snapshots taken along the way, oldest first: none may change.
     var taken: std.ArrayList(Taken) = .empty;
     defer {
@@ -137,20 +169,12 @@ fn againstModel(id_kind: IdKind, case: *shakedown.Case) anyerror!void {
         const key = reference.idOf(&id_buffer, id_kind, id);
         switch (gen.enumValue(s, Op)) {
             .add, .update, .part_add, .part_update => |op| {
-                const beside = op == .part_add or op == .part_update;
+                const parted = op == .part_add or op == .part_update;
                 const updates = op == .update or op == .part_update;
-                const docs = if (beside) &parted else &current;
-                const segments = if (beside) &part else &w.segments;
-                if (updates) try deleteFrom(docs, id);
-                if (updates and beside) gone_ids[@intCast(id)] = true;
-                var serial_text: [10]u8 = undefined;
-                const values = [_]segment.write.Value{
-                    .{ .text = words[gen.intRange(s, usize, 0, words.len - 1)] },
-                    .{ .keyword = try std.mem.print(&serial_text, "{d}", .{serial}) },
-                };
-                const doc: segment.write.Document = .{ .id = key, .values = &values };
-                if (updates) try segments.update(io, doc) else try segments.add(io, doc);
-                try docs.append(gpa, .{ .id = id, .serial = serial });
+                if (updates and parted) beside.gone[@intCast(id)] = true;
+                const word = words[gen.intRange(s, usize, 0, words.len - 1)];
+                const doc: Doc = .{ .id = id, .serial = serial };
+                try putInto(if (parted) &beside.part else &w.segments, if (parted) &beside.docs else &current, key, word, doc, updates);
                 serial += 1;
             },
             .delete => {
@@ -158,16 +182,12 @@ fn againstModel(id_kind: IdKind, case: *shakedown.Case) anyerror!void {
                 try deleteFrom(&current, id);
             },
             .part_delete => {
-                try part.delete(key);
-                try deleteFrom(&parted, id);
-                gone_ids[@intCast(id)] = true;
+                try beside.part.delete(key);
+                try deleteFrom(&beside.docs, id);
+                beside.gone[@intCast(id)] = true;
             },
             .take => {
-                try w.segments.take(io, &part);
-                for (gone_ids, 0..) |gone, i| if (gone) try deleteFrom(&current, i);
-                gone_ids = @splat(false);
-                try current.appendSlice(gpa, parted.items);
-                parted.clearRetainingCapacity();
+                try beside.taken(&w, &current);
                 try w.refresh(io);
                 try expectHolds(&w, current.items);
                 try expectUnchanged(taken.items);
@@ -176,9 +196,7 @@ fn againstModel(id_kind: IdKind, case: *shakedown.Case) anyerror!void {
             .delete_found => {
                 if (current.items.len == 0) continue;
                 const place = gen.intRange(s, usize, 0, current.items.len - 1);
-                const gone = current.orderedRemove(place);
-                try expect.equal(@as(u64, 1), try deleteSerial(&w, gone.serial));
-                try expect.equal(@as(u64, 0), try deleteSerial(&w, gone.serial));
+                try deleteFound(&w, current.orderedRemove(place).serial);
                 try expectHolds(&w, current.items);
             },
             .delete_all => {
@@ -226,15 +244,18 @@ fn againstModel(id_kind: IdKind, case: *shakedown.Case) anyerror!void {
                     try expect.failure(error.NotFound, Reader.open(gpa, io, tmp.dir, &schema, .{ .id = id_kind }));
                     continue;
                 }
-                const r = if (op == .reopen_reader and taken.items.len > 0)
-                    try taken.items[taken.items.len - 1].reader.reopen(io)
-                else
-                    try Reader.open(gpa, io, tmp.dir, &schema, .{ .id = id_kind });
-                try take(&taken, r, committed.items);
+                const last = if (op == .reopen_reader and taken.items.len > 0) &taken.items[taken.items.len - 1].reader else null;
+                try take(&taken, if (last) |r| try r.reopen(io) else try .open(gpa, io, tmp.dir, &schema, .{ .id = id_kind }), committed.items);
             },
         }
     }
     try expectUnchanged(taken.items);
+}
+
+/// Deletes the document of that serial, which is there once.
+fn deleteFound(w: *Writer, serial: u32) !void {
+    try expect.equal(@as(u64, 1), try deleteSerial(w, serial));
+    try expect.equal(@as(u64, 0), try deleteSerial(w, serial));
 }
 
 /// Deletes the document whose `serial` is the one given, found by a query.

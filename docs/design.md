@@ -132,10 +132,11 @@ emitted at its word's position. An n-gram is at the position of its first letter
 of several tokens at one position the last stands for them in a query, as with an identifier's parts.
 
 **Stemming.** `Stem(.english)` runs Snowball's stemmer for the language, from Snowball's own source: the
-files under src/analysis/snowball/algorithms are its version 3.2.1 as it was published, and none is
-changed. The one a chain names is read by the compiler into tables, and each command becomes a function,
-so nothing is generated beside the sources, nothing is interpreted while a word is stemmed, and a program
-carries the languages it names and no other. Porter's first English stemmer, Lovins' and the older Dutch
+files under tools/snowball/algorithms are its version 3.2.1 as it was published, and none is changed.
+`bay stemmers` reads them into the tables of src/analysis/snowball/programs.zig, and the tests hold that
+file to what it writes. The compiler could read the sources itself, but took half a minute and gigabytes
+for a language. It makes a function of each command of the one a chain names, so nothing is interpreted
+while a word is stemmed, and a program carries the languages it names and no other. Porter's first English stemmer, Lovins' and the older Dutch
 one are left out for what replaced them, and Azerbaijani, which Snowball does not build by default.
 
 It is a `map`, so the start of a word is stemmed as a word is: otherwise `houses*` would miss `hous`,

@@ -81,6 +81,7 @@ pub fn dev(b: *std.Build, tools: type) void {
     run_quickstart.expectStdOutEqual("note 1\n");
     examples.dependOn(&run_quickstart.step);
     check.dependOn(&quickstart.step);
+    addStemmers(b, p, tools.preflight.toolTarget(b).query, test_step, check, filters);
     // A project that depends on probe by path, with its dependencies and
     // nothing else to fetch: the build a consumer gets.
     tools.preflight.addConsumerCheck(b, p, .{
@@ -93,6 +94,46 @@ pub fn dev(b: *std.Build, tools: type) void {
         .tests = test_step,
         .hardened = .{ .fuzz_step = "test", .tsan_step = "test" },
     });
+}
+
+/// The stemmers' tables are written from Snowball's sources in tools/snowball/algorithms. The
+/// writer runs on the build host, for its baseline CPU: in CI a binary built on one runner runs on
+/// another.
+fn addStemmers(b: *std.Build, p: *std.Build, tool: std.Target.Query, test_step: *std.Build.Step, check: *std.Build.Step, filters: []const []const u8) void {
+    var baseline = tool;
+    baseline.cpu_model = .baseline;
+    const host = b.resolveTargetQuery(baseline);
+    const options: std.Build.Module.CreateOptions = .{ .target = host, .optimize = .safe };
+    const imports: []const std.Build.Module.Import = &.{
+        .{ .name = "aegis", .module = p.dependency("aegis", .{ .target = host, .optimize = .safe }).module("aegis") },
+        .{ .name = "Program", .module = moduleOf(b, p, "src/analysis/snowball/Program.zig", options, &.{}) },
+    };
+    const writer = b.addExecutable(.{ .name = "stemmers", .root_module = moduleOf(b, p, "tools/stemmers.zig", options, imports) });
+    const sources_and_tables: []const []const u8 = &.{ "tools/snowball/algorithms", "src/analysis/snowball/programs.zig" };
+    const write = b.addRunArtifact(writer);
+    write.setCwd(p.path("."));
+    write.addArgs(sources_and_tables);
+    write.has_side_effects = true;
+    b.step("stemmers", "Write src/analysis/snowball/programs.zig from tools/snowball/algorithms").dependOn(&write.step);
+    const compare = b.addRunArtifact(writer);
+    compare.setCwd(p.path("."));
+    compare.addArgs(sources_and_tables);
+    compare.addArg("--check");
+    compare.has_side_effects = true;
+    const check_stemmers = b.step("check-stemmers", "Fail unless src/analysis/snowball/programs.zig is what the writer writes");
+    check_stemmers.dependOn(&compare.step);
+    test_step.dependOn(check_stemmers);
+    const tests = b.addTest(.{ .name = "probe-stemmers-tests", .filters = filters, .root_module = moduleOf(b, p, "tools/stemmers_test.zig", options, imports) });
+    test_step.dependOn(&b.addRunArtifact(tests).step);
+    check.dependOn(&writer.step);
+    check.dependOn(&tests.step);
+}
+
+fn moduleOf(b: *std.Build, p: *std.Build, source: []const u8, given: std.Build.Module.CreateOptions, imports: []const std.Build.Module.Import) *std.Build.Module {
+    var options = given;
+    options.root_source_file = p.path(source);
+    options.imports = imports;
+    return b.createModule(options);
 }
 
 /// What each case of src/testing/declaration_rejected.zig is refused with.

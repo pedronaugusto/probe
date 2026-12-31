@@ -10,7 +10,6 @@
 //! This file is internal. `probe.zig` is the package.
 const std = @import("std");
 const Program = @import("Program.zig");
-const parse = @import("parse.zig").parse;
 
 const Index = Program.Index;
 const none = Program.none;
@@ -20,14 +19,8 @@ pub const max_word = 255;
 /// The room a word has to grow in.
 pub const room = 512;
 
-/// The stemmer whose source is `source`.
-pub fn Stemmer(comptime source: []const u8) type {
-    const program = comptime read: {
-        @setEvalBranchQuota(1_000_000_000);
-        var program: Program = .{ .source = source };
-        parse(&program) catch |err| @compileError("probe: a stemmer's source does not read: " ++ @errorName(err));
-        break :read program;
-    };
+/// The stemmer that `program` is.
+pub fn Stemmer(comptime program: Program) type {
     return struct {
         /// The stem of `word`, in `out`, or null where there is none: the word
         /// is too long, it outgrew its room, or nothing is left of it.
@@ -35,7 +28,7 @@ pub fn Stemmer(comptime source: []const u8) type {
             if (word.len > max_word) return null;
             var m: Machine = .{ .text = out, .len = word.len, .limit = word.len, .ket = word.len };
             @memcpy(out[0..word.len], word);
-            _ = run(&m, comptime program.routines[program.main]) catch |err| switch (err) {
+            _ = run(&m, program.main) catch |err| switch (err) {
                 error.Stopped => return null,
             };
             return if (m.len == 0) null else out[0..m.len];
@@ -60,7 +53,7 @@ pub fn Stemmer(comptime source: []const u8) type {
             flags: [program.flag_count]bool = @splat(false),
             strings: [program.string_count]String = @splat(.{}),
             /// What the last look into each table found.
-            found: [program.table_count]u16 = undefined,
+            found: [program.tables.len]u16 = undefined,
 
             const String = struct {
                 bytes: [room]u8 = undefined,
@@ -202,6 +195,27 @@ pub fn Stemmer(comptime source: []const u8) type {
                     return through;
                 },
 
+                .look => m.found[node.named] = try look(m, node.named) orelse return false,
+                .among => {
+                    const action = if (node.left != none) m.found[node.named] else try look(m, node.named) orelse return false;
+                    comptime var child = node.first;
+                    comptime var number: u16 = 1;
+                    inline while (child != none) : ({
+                        child = comptime program.nodes[child].next;
+                        number += 1;
+                    }) if (action == number) return run(m, child);
+                },
+                .call => return run(m, node.first),
+                else => return act(m, at),
+            }
+            return true;
+        }
+
+        /// A command that holds no other.
+        fn act(m: *Machine, comptime at: Index) Stopped!bool {
+            const node = comptime program.nodes[at];
+            const back = node.back;
+            switch (comptime node.does) {
                 .text => return m.past(back, comptime constant(node.text)),
                 .string => {
                     const string = &m.strings[node.named];
@@ -209,10 +223,9 @@ pub fn Stemmer(comptime source: []const u8) type {
                 },
                 .letter, .other_letter => {
                     const next = letterAt(m.rest(back), back) orelse return false;
-                    if (Group(node.named).has(next.cp) != (node.does == .letter)) return false;
+                    if (isOf(comptime program.groups[node.named], next.cp) != (node.does == .letter)) return false;
                     m.move(back, next.len);
                 },
-                .call => return run(m, comptime program.routines[node.named]),
                 .hop => return hop(m, back, valueOf(m, node.left, back)),
                 .to_mark => {
                     const mark = std.math.cast(usize, valueOf(m, node.left, back)) orelse return error.Stopped;
@@ -261,17 +274,7 @@ pub fn Stemmer(comptime source: []const u8) type {
                 .unequal => return valueOf(m, node.left, back) != valueOf(m, node.right, back),
                 .less => return valueOf(m, node.left, back) < valueOf(m, node.right, back),
                 .at_most => return valueOf(m, node.left, back) <= valueOf(m, node.right, back),
-
-                .look => m.found[node.named] = try look(m, node.named) orelse return false,
-                .among => {
-                    const action = if (node.left != none) m.found[node.named] else try look(m, node.named) orelse return false;
-                    comptime var child = node.first;
-                    comptime var number: u16 = 1;
-                    inline while (child != none) : ({
-                        child = comptime program.nodes[child].next;
-                        number += 1;
-                    }) if (action == number) return run(m, child);
-                },
+                else => comptime unreachable,
             }
             return true;
         }
@@ -315,122 +318,62 @@ pub fn Stemmer(comptime source: []const u8) type {
         /// that is next, 0 where it has none, and past that text; null where
         /// none is next.
         fn look(m: *Machine, comptime table: Index) Stopped!?u16 {
-            const T = Cases(table);
-            const saved = m.save(T.back);
-            const ahead = m.rest(T.back);
+            const from = comptime program.tables[table];
+            const cases = program.cases[from.start..from.end];
+            const saved = m.save(from.back);
+            const ahead = m.rest(from.back);
             var low: usize = 0;
-            var high: usize = T.cases.len;
+            var high: usize = cases.len;
             // The first that comes after what is ahead. Any that is next is one
             // the last before it begins with, or is that one.
             while (low < high) {
                 const middle = low + (high - low) / 2;
-                if (T.isAfter(T.cases[middle], ahead)) high = middle else low = middle + 1;
+                if (isAfter(textOf(cases[middle]), ahead, from.back)) high = middle else low = middle + 1;
             }
-            var at: u16 = if (low == 0) none else @intCast(low - 1);
+            var at: Index = if (low == 0) none else @intCast(low - 1);
             while (at != none) {
-                const case = T.cases[at];
-                if (T.isNext(case, ahead)) {
-                    m.move(T.back, case.len);
+                const case = cases[at];
+                const text = textOf(case);
+                if (if (from.back) std.mem.endsWith(u8, ahead, text) else std.mem.startsWith(u8, ahead, text)) {
+                    m.move(from.back, text.len);
                     if (case.gate == 0) return case.action;
-                    const after = m.save(T.back);
-                    inline for (T.gates, 1..) |gate, number| if (case.gate == number) {
-                        if (try run(m, comptime program.routines[gate])) {
-                            m.restore(T.back, after);
+                    const after = m.save(from.back);
+                    inline for (from.gates, 1..) |gate, number| if (case.gate == number) {
+                        if (try run(m, gate)) {
+                            m.restore(from.back, after);
                             return case.action;
                         }
                     };
-                    m.restore(T.back, saved);
+                    m.restore(from.back, saved);
                 }
                 at = case.shorter;
             }
             return null;
         }
 
-        /// The texts of one table as they are looked through.
-        fn Cases(comptime table: Index) type {
-            const from = program.tables[table];
-            const all = program.cases[from.cases.start..from.cases.end];
-            return struct {
-                const back = from.back;
-
-                const Case = struct { start: u16, len: u8, gate: u8, action: u16, shorter: u16 };
-
-                /// The routines that a text may ask for too.
-                const gates: []const Index = found: {
-                    var found: []const Index = &.{};
-                    for (all) |case| {
-                        if (case.gate != none and std.mem.findScalar(Index, found, case.gate) == null) found = found ++ .{case.gate};
-                    }
-                    break :found found;
-                };
-
-                const texts = joined: {
-                    @setEvalBranchQuota(1_000_000);
-                    var len: usize = 0;
-                    for (all) |case| len += case.text.len;
-                    var joined: [len]u8 = undefined;
-                    var at: usize = 0;
-                    for (all) |case| {
-                        @memcpy(joined[at..][0..case.text.len], program.textOf(case.text));
-                        at += case.text.len;
-                    }
-                    break :joined joined;
-                };
-
-                const cases = made: {
-                    @setEvalBranchQuota(1_000_000);
-                    var made: [all.len]Case = undefined;
-                    var at: usize = 0;
-                    for (&made, all) |*to, case| {
-                        const gate = if (case.gate == none) 0 else 1 + std.mem.findScalar(Index, gates, case.gate).?;
-                        to.* = .{ .start = at, .len = case.text.len, .gate = gate, .action = case.action, .shorter = case.shorter };
-                        at += case.text.len;
-                    }
-                    break :made made;
-                };
-
-                /// Whether the text comes after `ahead`, both as they are read.
-                fn isAfter(case: Case, ahead: []const u8) bool {
-                    const text = texts[case.start..][0..case.len];
-                    for (0..@min(text.len, ahead.len)) |i| {
-                        const one = if (back) text[text.len - 1 - i] else text[i];
-                        const other = if (back) ahead[ahead.len - 1 - i] else ahead[i];
-                        if (one != other) return one > other;
-                    }
-                    return text.len > ahead.len;
-                }
-
-                fn isNext(case: Case, ahead: []const u8) bool {
-                    const text = texts[case.start..][0..case.len];
-                    return if (back) std.mem.endsWith(u8, ahead, text) else std.mem.startsWith(u8, ahead, text);
-                }
-            };
+        fn textOf(case: Program.Case) []const u8 {
+            return program.texts[case.start..][0..case.len];
         }
 
-        /// The letters of one grouping, a bit each from the first to the last.
-        fn Group(comptime group: Index) type {
-            const range = program.groups[group];
-            const letters = program.letters[range.start..range.end];
-            const least = letters[0];
-            const span = letters[letters.len - 1] - least + 1;
-            return struct {
-                const bits = made: {
-                    var made: [(span + 7) / 8]u8 = @splat(0);
-                    for (letters) |cp| made[(cp - least) / 8] |= 1 << ((cp - least) % 8);
-                    break :made made;
-                };
+        /// Whether `text` comes after `ahead`, both as they are read.
+        fn isAfter(text: []const u8, ahead: []const u8, comptime back: bool) bool {
+            for (0..@min(text.len, ahead.len)) |i| {
+                const one = if (back) text[text.len - 1 - i] else text[i];
+                const other = if (back) ahead[ahead.len - 1 - i] else ahead[i];
+                if (one != other) return one > other;
+            }
+            return text.len > ahead.len;
+        }
 
-                fn has(cp: u21) bool {
-                    if (cp < least or cp - least >= span) return false;
-                    const at = cp - least;
-                    return bits[at / 8] >> @intCast(at % 8) & 1 != 0;
-                }
-            };
+        fn isOf(comptime group: Program.Group, cp: u21) bool {
+            if (cp < group.least) return false;
+            const at = cp - group.least;
+            return at / 8 < group.bits.len and (group.bits[at / 8] >> @intCast(at % 8)) & 1 != 0;
         }
 
         /// The bytes of a text of the program, on their own.
         fn constant(comptime text: Program.Text) []const u8 {
-            const bytes = program.textOf(text)[0..text.len].*;
+            const bytes = program.texts[text.start..][0..text.len].*;
             return &bytes;
         }
     };
@@ -442,14 +385,23 @@ const Letter = struct { cp: u21, len: usize };
 /// no part of one is a letter of its own.
 fn letterAt(text: []const u8, comptime back: bool) ?Letter {
     if (text.len == 0) return null;
-    const first = if (back) text[text.len - 1] else text[0];
-    if (first < 0x80) return .{ .cp = first, .len = 1 };
+    const near = if (back) text[text.len - 1] else text[0];
+    if (near < 0x80) return .{ .cp = near, .len = 1 };
+    const alone: Letter = .{ .cp = near, .len = 1 };
     var len: usize = 1;
     if (back) {
         while (len < @min(4, text.len) and isWithin(text[text.len - len])) len += 1;
-    } else len = std.unicode.utf8ByteSequenceLength(first) catch 1;
-    const cp = if (len > text.len) null else std.unicode.utf8Decode(if (back) text[text.len - len ..] else text[0..len]) catch null;
-    return if (cp) |found| .{ .cp = found, .len = len } else .{ .cp = first, .len = 1 };
+    }
+    const whole = if (back) text[text.len - len ..] else text;
+    const wanted = std.unicode.utf8ByteSequenceLength(whole[0]) catch return alone;
+    if (if (back) wanted != len else wanted > whole.len) return alone;
+    const cp = switch (wanted) {
+        2 => std.unicode.utf8Decode2(whole[0..2].*),
+        3 => std.unicode.utf8Decode3(whole[0..3].*),
+        4 => std.unicode.utf8Decode4(whole[0..4].*),
+        else => return alone,
+    } catch return alone;
+    return .{ .cp = cp, .len = wanted };
 }
 
 /// Whether a byte is inside a letter, after its first.

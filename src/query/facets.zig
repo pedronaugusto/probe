@@ -200,7 +200,8 @@ const Counter = struct {
             const values = try arena.dupe(Valued, most.finish());
             const buffer = try a.alloc(u8, snapshot.options.term_bytes);
             for (values) |*v| {
-                v.value = .{ .text = try arena.dupe(u8, try termOf(snapshot, c.ask.field, c.terms.items[0].place, v.value.number, buffer)) };
+                const text = try termOf(snapshot, c.ask.field, c.terms.items[0].place, v.value.number, buffer);
+                v.value = .{ .text = try arena.dupe(u8, text) };
             }
             c.found.values = values;
             return;

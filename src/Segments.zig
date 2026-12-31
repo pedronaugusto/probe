@@ -17,7 +17,6 @@ const Schema = @import("Schema.zig");
 const IdKind = @import("ids.zig").Kind;
 const IdKey = @import("ids.zig").Key;
 const Held = @import("Held.zig");
-const Opened = @import("Opened.zig");
 const bitmap = @import("encoding.zig").bitmap;
 const segment = @import("segment.zig");
 
@@ -189,7 +188,7 @@ fn closeFull(s: *Segments, io: Io) void {
 /// Passes over `err`, met where the work asked for is done and the rest is
 /// left to a later call. A cancel is still the task's: its next cancelation
 /// point returns it.
-pub fn passOver(io: Io, err: (AddError || Opened.OpenError)) void {
+pub fn passOver(io: Io, err: anyerror) void {
     if (err == error.Canceled) io.recancel();
 }
 

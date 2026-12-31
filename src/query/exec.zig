@@ -159,27 +159,42 @@ const Shared = struct {
     snapshot: *const Reader,
     /// The segments in the order they are taken, and how many are.
     order: []const u32,
-    taken: std.atomic.Value(usize) = .init(0),
+    taken: aegis.Atomic(Taken) = .init(.fromRaw(0)),
     /// Set once a task failed: the others stop at their next cancel check.
-    halted: std.atomic.Value(bool) = .init(false),
+    going: aegis.Atomic(Going) = .init(.on),
     /// The steps fuzzy terms took in the segments walked so far, by all.
-    fuzzy_steps: std.atomic.Value(u64) = .init(0),
+    fuzzy_steps: aegis.Atomic(Steps) = .init(.fromRaw(0)),
     /// The bits of the greatest score that the worst hit held by a task with
     /// all it may hold has: every hit asked for scores that at least. 0 until
     /// a task has one. Scores are not negative, so their bits rise with them.
-    least: std.atomic.Value(u32) = .init(0),
+    least: aegis.Atomic(Least) = .init(.none),
     /// The documents counted (`Counted`).
-    documents: std.atomic.Value(u64) = .init(0),
+    documents: aegis.Atomic(Documents) = .init(.fromRaw(0)),
+
+    const Taken = aegis.units.Count(enum { segments }, usize);
+    const Steps = aegis.units.Count(enum { steps }, u64);
+    const Documents = aegis.units.Count(enum { documents }, u64);
+    const Going = enum(u8) { on, halted };
+    const Least = enum(u32) { none = 0, _ };
 
     /// The score a hit must reach, once a task knows of one.
     fn reached(s: *const Shared) ?f32 {
-        const bits = s.least.load(.monotonic);
-        return if (bits == 0) null else @bitCast(bits);
+        const least = s.least.load(.monotonic);
+        return if (least == .none) null else @bitCast(@backingInt(least));
+    }
+
+    /// Counts `n` documents more, and gives how many that makes by all.
+    fn counted(s: *Shared, n: Documents) Documents {
+        return sum(s.documents.fetchAddWrapping(n, .monotonic), n);
+    }
+
+    fn sum(a: anytype, b: @TypeOf(a)) @TypeOf(a) {
+        return a.add(b) catch aegis.assert.never("no snapshot has 2^64 of anything");
     }
 
     /// A task holds all it may, the worst of which scores `score`.
     fn raise(s: *Shared, score: f32) void {
-        if (score > 0) _ = s.least.fetchMax(@bitCast(score), .monotonic);
+        if (score > 0) _ = s.least.fetchMax(@fromBackingInt(@bitCast(score)), .monotonic);
     }
 };
 
@@ -214,12 +229,12 @@ fn Worker(comptime Work: type) type {
         /// Takes segments until none is left.
         fn go(w: *Self) void {
             while (true) {
-                const next = w.shared.taken.fetchAdd(1, .monotonic);
-                if (next >= w.shared.order.len) return;
-                const place = w.shared.order[next];
+                const next = w.shared.taken.fetchAddWrapping(.fromRaw(1), .monotonic);
+                if (next.compare(.fromRaw(w.shared.order.len)) != .lt) return;
+                const place = w.shared.order[next.raw()];
                 w.one(place) catch |err| {
                     w.failure = .{ .err = err, .place = place };
-                    w.shared.halted.store(true, .monotonic);
+                    w.shared.going.store(.halted, .monotonic);
                     return;
                 };
             }
@@ -227,15 +242,18 @@ fn Worker(comptime Work: type) type {
 
         fn one(w: *Self, place: u32) Error!void {
             const run = &w.run;
-            const before: u32 = @intCast(@min(w.shared.fuzzy_steps.load(.monotonic), run.limits.fuzzy_steps));
+            const before: u32 = @intCast(@min(w.shared.fuzzy_steps.load(.monotonic).raw(), run.limits.fuzzy_steps));
             run.fuzzy_steps = before;
             const s = &w.shared.snapshot.segments[place];
             defer run.reset();
             var it = try run.compile(s);
             // Each segment's steps are its own whoever walks it, so the sum
             // passes the limit in any order or in none.
-            const steps = run.fuzzy_steps - before;
-            if (steps > 0 and w.shared.fuzzy_steps.fetchAdd(steps, .monotonic) + steps > run.limits.fuzzy_steps) return error.TooManyTerms;
+            const steps: Shared.Steps = .fromRaw(run.fuzzy_steps - before);
+            if (steps.raw() != 0) {
+                const all = Shared.sum(w.shared.fuzzy_steps.fetchAddWrapping(steps, .monotonic), steps);
+                if (all.compare(.fromRaw(run.limits.fuzzy_steps)) == .gt) return error.TooManyTerms;
+            }
             try w.work.walk(run, place, s, &it);
         }
     };
@@ -268,7 +286,7 @@ fn walkAll(comptime Work: type, arena: Allocator, gpa: Allocator, run: *const Ru
     for (all) |*w| {
         w.* = .{ .arena = .init(gpa), .run = undefined, .shared = shared, .work = undefined };
         made += 1;
-        w.run = run.fork(w.arena.allocator(), if (n > 1) &shared.halted else null);
+        w.run = run.fork(w.arena.allocator(), if (n > 1) &shared.going else null);
         w.work = try .init(gpa, w.arena.allocator(), snapshot, shared, given);
     }
     var group: Io.Group = .init;
@@ -363,24 +381,30 @@ const Counted = struct {
         return .{ .shared = shared, .most = most };
     }
 
+    /// How many more are asked for once `all` are counted, null past it.
+    fn leftOf(w: *const Counted, all: Shared.Documents) ?u64 {
+        return if (Shared.Documents.fromRaw(w.most).sub(all)) |left| left.raw() else |_| null;
+    }
+
     fn walk(w: *Counted, run: *Run, _: u32, s: *const Reader.Segment, it: *Iter) Error!void {
         var n: u64 = 0;
         var doc: u32 = 0;
         // What a task has counted is told every so often, for no one to count
         // much further than was asked.
-        var told: u64 = w.shared.documents.load(.monotonic);
-        while (told +| n <= w.most) : (doc += 1) {
+        var left = w.leftOf(w.shared.documents.load(.monotonic)) orelse return;
+        while (n <= left) : (doc += 1) {
             doc = try it.seek(doc);
             if (doc == done) break;
             try run.collected();
             if (s.isDeleted(doc)) continue;
             n += 1;
             if (n < 4096) continue;
-            told = w.shared.documents.fetchAdd(n, .monotonic) + n;
+            const all = w.shared.counted(.fromRaw(n));
             n = 0;
+            left = w.leftOf(all) orelse break;
         }
         // Past what was asked, no segment is left to walk.
-        if (w.shared.documents.fetchAdd(n, .monotonic) + n > w.most) w.shared.taken.store(w.shared.order.len, .monotonic);
+        if (w.leftOf(w.shared.counted(.fromRaw(n))) == null) w.shared.taken.store(.fromRaw(w.shared.order.len), .monotonic);
     }
 };
 
@@ -511,7 +535,7 @@ pub fn countUpTo(gpa: Allocator, io: Io, snapshot: *const Reader, root: *const N
     var run: Run = try .init(arena.allocator(), io, snapshot, root, limits);
     const all = try walkAll(Counted, arena.allocator(), gpa, &run, snapshot, tasks, most);
     defer finished(Counted, all);
-    return @min(all[0].shared.documents.load(.monotonic), most +| 1);
+    return @min(all[0].shared.documents.load(.monotonic).raw(), most +| 1);
 }
 
 /// Tells `visitor` of the live documents of `snapshot` that match `root`, in
@@ -643,7 +667,7 @@ pub const Run = struct {
     /// The stores of the query's patterns, made as each is first walked.
     stores: std.array_hash_map.Auto(*const Compiled, *Stores) = .empty,
     /// Another task's word that this one has no more to do.
-    halted: ?*const std.atomic.Value(bool) = null,
+    going: ?*const aegis.Atomic(Shared.Going) = null,
     /// Whether it stopped at that word.
     stopped: bool = false,
 
@@ -662,7 +686,7 @@ pub const Run = struct {
 
     /// The same query for another task, on an arena of its own; `r` outlives
     /// it. It holds nothing `r` has made since `init`.
-    fn fork(r: *const Run, arena: Allocator, halted: ?*const std.atomic.Value(bool)) Run {
+    fn fork(r: *const Run, arena: Allocator, going: ?*const aegis.Atomic(Shared.Going)) Run {
         return .{
             .arena = arena,
             .io = r.io,
@@ -671,13 +695,13 @@ pub const Run = struct {
             .term_bytes = r.term_bytes,
             .plan = r.plan,
             .segment_arena = .init(arena),
-            .halted = halted,
+            .going = going,
         };
     }
 
     /// Whether the search goes on.
     fn check(r: *Run) Io.Cancelable!void {
-        if (r.halted) |h| if (h.load(.monotonic)) {
+        if (r.going) |g| if (g.load(.monotonic) == .halted) {
             r.stopped = true;
             return error.Canceled;
         };

@@ -987,7 +987,7 @@ fn queryDamaged(s: *shakedown.Source, arena: std.mem.Allocator, owned: std.Array
     file_owned = false;
     seg_owned = false;
     defer held.release();
-    var segments = [_]Reader.Segment{.{ .held = held, .deleted = null, .deleted_count = 0, .deletions = .none }};
+    var segments = [_]Reader.Segment{.{ .number = 1, .held = held, .deleted = null, .deleted_count = 0, .deletions = .none }};
     const r: Reader = .{ .gpa = gpa, .dir = .of(std.Io.Dir.cwd()), .schema = &schema, .options = .{}, .generation = 1, .segments = &segments };
     for (0..4) |_| {
         const root = switch (gen.intRange(s, u8, 0, 3)) {

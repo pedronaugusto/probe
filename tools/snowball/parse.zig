@@ -1,10 +1,9 @@
-//! Reads a stemmer's source, in Snowball, into its tables (`Program.zig`).
-//! It knows what the languages of `Stem.zig` use and refuses the rest. The
+//! Reads a stemmer's source, in Snowball, into its tables (`Tables.zig`).
+//! It knows what the sources in algorithms/ use and refuses the rest. The
 //! language is described at snowballstem.org/compiler/snowman.html.
-//!
-//! This file is internal. `probe.zig` is the package.
 const std = @import("std");
-const Program = @import("Program.zig");
+const Program = @import("Program");
+const Tables = @import("Tables.zig");
 
 const Index = Program.Index;
 const Node = Program.Node;
@@ -17,13 +16,14 @@ pub const Error = error{
     Syntax,
     /// A name that is not declared, or not of that kind.
     UnknownName,
-    /// More of something than `Program` has room for.
+    /// More of something than `Tables` has room for.
     TooLarge,
 };
 
 /// Reads `source` into `out`, which is one with the source and nothing else.
-pub fn parse(out: *Program) Error!void {
+pub fn parse(out: *Tables) Error!void {
     var parser: Parser = .{ .out = out };
+    defer out.read = parser.at;
     try parser.advance();
     try parser.program(false, .end);
     if (out.main == none) return error.Syntax;
@@ -133,7 +133,7 @@ const Macro = struct {
 };
 
 const Parser = struct {
-    out: *Program,
+    out: *Tables,
     at: u32 = 0,
     /// The next one, not taken yet.
     token: Token = .{ .kind = .end },
@@ -144,6 +144,9 @@ const Parser = struct {
     /// What stands round an escape in a string.
     opens: u8 = 0,
     closes: u8 = 0,
+    /// The cases of every `among` that is being read, one inside another.
+    cases: [Tables.max_cases]Tables.Case = undefined,
+    case_count: Index = 0,
     /// The `substring` that waits for its `among`.
     waiting: Index = none,
 
@@ -228,13 +231,9 @@ const Parser = struct {
             switch (token.kind) {
                 .string => {
                     const text = p.textOf(token.text);
-                    var at: usize = 0;
-                    while (at < text.len) {
-                        const len = std.unicode.utf8ByteSequenceLength(text[at]) catch return error.Syntax;
-                        if (at + len > text.len) return error.Syntax;
-                        try p.letter(start, std.unicode.utf8Decode(text[at..][0..len]) catch return error.Syntax, out);
-                        at += len;
-                    }
+                    const view = std.unicode.Utf8View.init(text) catch return error.Syntax;
+                    var letters = view.iterator();
+                    while (letters.nextCodepoint()) |cp| try p.letter(start, cp, out);
                 },
                 .name => {
                     const other = try p.find(token.text, .group);
@@ -506,9 +505,9 @@ const Parser = struct {
             o.nodes[made].left = p.waiting;
             p.waiting = none;
         }
-        const start = o.case_count;
+        const first = p.case_count;
         // The first case that has no command yet.
-        var idle = start;
+        var idle = first;
         var actions: u16 = 0;
         var last: Index = none;
         try p.expect(.open);
@@ -516,26 +515,32 @@ const Parser = struct {
             const token = try p.take();
             switch (token.kind) {
                 .string => {
-                    const at = try place(&o.case_count, o.cases.len);
-                    o.cases[at] = .{ .text = token.text };
-                    if (p.token.kind == .name) o.cases[at].gate = try p.nameOf(.routine);
+                    const at = try place(&p.case_count, p.cases.len);
+                    p.cases[at] = .{ .text = token.text };
+                    if (p.token.kind == .name) p.cases[at].gate = try p.nameOf(.routine);
                 },
                 .open => {
-                    if (idle == o.case_count) return error.Syntax;
+                    if (idle == p.case_count) return error.Syntax;
                     const action = try p.list(back);
                     if (o.nodes[action].first != none) {
                         actions += 1;
-                        for (idle..o.case_count) |at| o.cases[at].action = actions;
+                        for (p.cases[idle..p.case_count]) |*case| case.action = actions;
                         if (last == none) o.nodes[made].first = action else o.nodes[last].next = action;
                         last = action;
                     }
-                    idle = o.case_count;
+                    idle = p.case_count;
                 },
                 .close => break,
                 else => return error.Syntax,
             }
         }
-        if (start == o.case_count) return error.Syntax;
+        const cases = p.cases[first..p.case_count];
+        p.case_count = first;
+        if (cases.len == 0) return error.Syntax;
+        const start = o.case_count;
+        if (cases.len > o.cases.len - start) return error.TooLarge;
+        o.case_count += @intCast(cases.len);
+        @memcpy(o.cases[start..o.case_count], cases);
         o.tables[table] = .{ .cases = .{ .start = start, .end = o.case_count }, .back = back };
         try p.order(o.cases[start..o.case_count], back);
         return made;
@@ -543,10 +548,9 @@ const Parser = struct {
 
     /// Puts `cases` in the order of their bytes as they are read, and joins
     /// each to the longest one it begins with.
-    fn order(p: *Parser, cases: []Program.Case, back: bool) Error!void {
+    fn order(p: *Parser, cases: []Tables.Case, back: bool) Error!void {
         const Order = struct {
-            out: *const Program,
-            cases: []Program.Case,
+            out: *const Tables,
             back: bool,
 
             fn byte(o: @This(), text: Text, i: usize) u8 {
@@ -554,13 +558,7 @@ const Parser = struct {
                 return bytes[if (o.back) bytes.len - 1 - i else i];
             }
 
-            pub fn swap(o: @This(), a: usize, b: usize) void {
-                std.mem.swap(Program.Case, &o.cases[a], &o.cases[b]);
-            }
-
-            pub fn lessThan(o: @This(), at: usize, other_at: usize) bool {
-                const a = o.cases[at];
-                const b = o.cases[other_at];
+            fn lessThan(o: @This(), a: Tables.Case, b: Tables.Case) bool {
                 for (0..@min(a.text.len, b.text.len)) |i| {
                     const one = o.byte(a.text, i);
                     const other = o.byte(b.text, i);
@@ -575,9 +573,8 @@ const Parser = struct {
                 return true;
             }
         };
-        const o: Order = .{ .out = p.out, .cases = cases, .back = back };
-        // By places: the compiler sorts, and a sort of values cannot hold what it is still making.
-        std.sort.pdqContext(0, cases.len, o);
+        const o: Order = .{ .out = p.out, .back = back };
+        std.mem.sortUnstable(Tables.Case, cases, o, Order.lessThan);
         for (cases, 0..) |*case, i| {
             if (i == 0) continue;
             // One that it begins with is before it, and is one the case before

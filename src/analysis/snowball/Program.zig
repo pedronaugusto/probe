@@ -1,68 +1,34 @@
-//! A stemmer written in Snowball, as tables: what `parse.zig` makes of its
-//! source and `machine.zig` runs. A command is a node, and what it holds are
-//! nodes after `first`, each joined to the one after it by `next`.
+//! A stemmer written in Snowball, as tables: what tools/stemmers.zig makes of
+//! its source and `machine.zig` runs. A command is a node, and what it holds
+//! are nodes after `first`, each joined to the one after it by `next`.
 //!
 //! This file is internal. `probe.zig` is the package.
-const Program = @This();
-
-/// Where a node, a sum or a routine stands in its table.
+/// Where a node, a sum or a case stands in its table.
 pub const Index = u16;
 /// No node, and none of the rest either.
 pub const none: Index = 0xffff;
 
-pub const max_nodes = 4096;
-pub const max_sums = 512;
-pub const max_cases = 4096;
-pub const max_tables = 128;
-pub const max_groups = 64;
-pub const max_letters = 4096;
-pub const max_routines = 128;
-pub const max_escaped = 32 * 1024;
-
-/// The source. A text with nothing escaped in it is a part of it.
+/// Sixteen hex digits that stand for the source.
 source: []const u8,
-/// The texts that had something escaped, one after another.
-escaped: [max_escaped]u8 = undefined,
-escaped_len: u32 = 0,
+/// Every text, in no order.
+texts: []const u8,
+nodes: []const Node,
+sums: []const Sum,
+/// The cases of every `among`, each table's together and in the order of
+/// their bytes as it reads them.
+cases: []const Case,
+tables: []const Table,
+groups: []const Group,
+integer_count: Index,
+flag_count: Index,
+string_count: Index,
+/// The command a word is given to.
+main: Index,
 
-nodes: [max_nodes]Node = undefined,
-node_count: Index = 0,
-sums: [max_sums]Sum = undefined,
-sum_count: Index = 0,
-/// The cases of every `among`, each table's together and in order.
-cases: [max_cases]Case = undefined,
-case_count: Index = 0,
-tables: [max_tables]Table = undefined,
-table_count: Index = 0,
-/// The letters of every grouping, each group's together and rising.
-letters: [max_letters]u21 = undefined,
-letter_count: Index = 0,
-groups: [max_groups]Range = undefined,
-group_count: Index = 0,
-/// The command each routine is.
-routines: [max_routines]Index = undefined,
-routine_count: Index = 0,
-integer_count: Index = 0,
-flag_count: Index = 0,
-string_count: Index = 0,
-/// The routine a word is given to.
-main: Index = none,
-
-/// A text: a part of the source, or of `escaped` past its end.
+/// A part of `texts`.
 pub const Text = struct {
     start: u32 = 0,
     len: u32 = 0,
-};
-
-pub fn textOf(p: *const Program, text: Text) []const u8 {
-    if (text.start < p.source.len) return p.source[text.start..][0..text.len];
-    return p.escaped[text.start - p.source.len ..][0..text.len];
-}
-
-/// A part of a table.
-pub const Range = struct {
-    start: Index,
-    end: Index,
 };
 
 /// One command.
@@ -76,7 +42,7 @@ pub const Node = struct {
     /// that has found its text by then.
     left: Index = none,
     right: Index = none,
-    /// The group, routine, integer, flag, string or table it names.
+    /// The group, integer, flag, string or table it names.
     named: Index = none,
     text: Text = .{},
 
@@ -164,20 +130,30 @@ pub const Sum = struct {
     right: Index = none,
 };
 
-/// One text of an `among`.
+/// One text of an `among`: `len` bytes of `texts` from `start` on.
 pub const Case = struct {
-    text: Text,
+    start: u32,
+    len: u8,
+    /// Which of the table's `gates` has to go through too, from 1; 0 is none.
+    gate: u8 = 0,
     /// Which of the commands of its `among` goes with it, from 1; 0 is none.
     action: u16 = 0,
-    /// The routine that has to go through too.
-    gate: Index = none,
     /// The longest other case of the table that this one begins with, as the
     /// table reads: its place in the table.
     shorter: Index = none,
 };
 
-/// The cases of one `among`, in the order of their bytes as it reads them.
+/// The cases of one `among`.
 pub const Table = struct {
-    cases: Range,
+    start: Index,
+    end: Index,
     back: bool,
+    /// The commands that a text of it may ask for too.
+    gates: []const Index = &.{},
+};
+
+/// The letters of one grouping, a bit each from `least` on.
+pub const Group = struct {
+    least: u21,
+    bits: []const u8,
 };

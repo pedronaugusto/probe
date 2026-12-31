@@ -1,12 +1,9 @@
 //! Stemmers: each language's on words of Snowball's own lists, what a word may
-//! not be stemmed, a field indexed and searched by stems, and sources that are
-//! refused.
+//! not be stemmed, and a field indexed and searched by stems.
 const std = @import("std");
 const shakedown = @import("shakedown");
 const probe = @import("probe.zig");
-const machine = @import("analysis/snowball/machine.zig");
-const Program = @import("analysis/snowball/Program.zig");
-const parse = @import("analysis/snowball/parse.zig").parse;
+const snowball = @import("analysis/snowball.zig");
 
 const testing = std.testing;
 const expect = shakedown.expect;
@@ -70,8 +67,9 @@ test "a word is its stem in each language" {
 test "a word stays as it is where it has no stem, and is cut between two letters" {
     // A typographic apostrophe is the plain one, of what is left too.
     try expectStem(.english, "anna\u{2019}s", "anna");
+    try expectStem(.english, "\u{2019}", "'");
     // Nothing would be left of this one.
-    try expectStem(.english, "\u{2019}", "\u{2019}");
+    try expectStem(.turkish, "lar\u{131}", "lar\u{131}");
     try expectStem(.english, "sky", "sky");
     const many: [252]u8 = @splat('a');
     const long = many ++ "ing";
@@ -89,7 +87,7 @@ fn anyWord(_: void, case: *shakedown.Case) anyerror!void {
         &.{ "\x80", "\xc3", "\xff", "\xe0", "a", "\u{3b1}", "\u{3c2}" },
     };
     const letters = alphabets[gen.intRange(case.source, usize, 0, alphabets.len - 1)];
-    var buffer: [machine.max_word + 8]u8 = undefined;
+    var buffer: [snowball.max_word + 8]u8 = undefined;
     var len: usize = 0;
     for (0..gen.intRange(case.source, usize, 0, 140)) |_| {
         const letter = letters[gen.intRange(case.source, usize, 0, letters.len - 1)];
@@ -102,7 +100,7 @@ fn anyWord(_: void, case: *shakedown.Case) anyerror!void {
     inline for (.{ .arabic, .english, .german, .greek, .indonesian, .russian, .serbian, .turkish }) |language| {
         var out: [a.token_bytes]u8 = undefined;
         const stem = a.Stem(language).map(word, &out);
-        try testing.expect(stem.len <= machine.room and (stem.len == 0) == (word.len == 0));
+        try testing.expect(stem.len <= snowball.room and (stem.len == 0) == (word.len == 0));
         try testing.expect(ill or std.unicode.utf8ValidateSlice(stem));
     }
 }
@@ -151,57 +149,5 @@ test "a word finds the documents that have another form of it, by its start and 
         var q = try Letters.Query.parse(testing.allocator, c[0], .{});
         defer q.deinit();
         try expect.equal(c[1], try r.count(io, &q));
-    }
-}
-
-fn expectRefused(wanted: anyerror, source: []const u8) !void {
-    const program = try testing.allocator.create(Program);
-    defer testing.allocator.destroy(program);
-    program.* = .{ .source = source };
-    try expect.failure(wanted, parse(program));
-}
-
-test "a stemmer's source that does not say one thing whole is refused" {
-    const start = "externals ( stem ) integers ( n ) booleans ( b ) groupings ( g ) stringescapes {} define g 'a' ";
-    try expectRefused(error.Syntax, "");
-    try expectRefused(error.Syntax, start);
-    for ([_][]const u8{
-        "define stem as",
-        "define stem as (",
-        "define stem as ( 'a )",
-        "define stem as ( 'a{' )",
-        "define stem as ( 'a{\n b}' )",
-        "define stem as ( '{U+zz}' )",
-        "define stem as n",
-        "define stem as 3",
-        "define stem as ( $n + 1 )",
-        "define stem as ( $(n < ) )",
-        "define stem as ( n -> )",
-        "define stem as ( among ( ) )",
-        "define stem as ( among ( (next) 'a' ) )",
-        "define stem as ( among ( 'a' 'a' ) )",
-        "define stem as ( substring substring )",
-        "define stem as ( substring )",
-        "define stem as ( backwards ( backwards next ) )",
-        "define stem as next define stem as next",
-        "define stem as next /* and on",
-        "define g g define stem as next",
-        "define stem as next ;",
-        "backwardmode ( define stem as next )",
-    }) |rest| {
-        const source = try std.mem.concat(testing.allocator, u8, &.{ start, rest });
-        defer testing.allocator.free(source);
-        try expectRefused(error.Syntax, source);
-    }
-    for ([_][]const u8{
-        "define stem as other",
-        "define stem as ( set n )",
-        "define stem as non b",
-        "define stem as ( '{x}' )",
-        "routines ( r ) define stem as r",
-    }) |rest| {
-        const source = try std.mem.concat(testing.allocator, u8, &.{ start, rest });
-        defer testing.allocator.free(source);
-        try expectRefused(error.UnknownName, source);
     }
 }

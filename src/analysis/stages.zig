@@ -9,7 +9,7 @@ const xenoglyph = @import("xenoglyph");
 const Analyzer = @import("../Analyzer.zig");
 const words = @import("words.zig");
 const identifier = @import("identifier.zig");
-const machine = @import("snowball/machine.zig");
+const snowball = @import("snowball.zig");
 
 const Token = Analyzer.Token;
 
@@ -177,15 +177,15 @@ pub const Language = enum {
 /// stems, and `housi*` is no stem and finds nothing. A word of more than 255
 /// bytes, and one the stemmer would leave nothing of, stays as it is.
 pub fn Stem(comptime language: Language) type {
-    const source = @embedFile("snowball/algorithms/" ++ @tagName(language) ++ ".sbl");
+    const program = @field(snowball.programs, @tagName(language));
     return struct {
-        pub const identity = "stem " ++ @tagName(language) ++ " " ++ hashOf(&.{&.{source}});
+        pub const identity = "stem " ++ @tagName(language) ++ " " ++ program.source;
 
-        const Stemmer = machine.Stemmer(source);
+        const Stemmer = snowball.Stemmer(program);
 
         pub fn map(term: []const u8, out: []u8) []const u8 {
-            var plain: [machine.max_word]u8 = undefined;
-            var stem: [machine.room]u8 = undefined;
+            var plain: [snowball.max_word]u8 = undefined;
+            var stem: [snowball.room]u8 = undefined;
             const word = withPlainApostrophes(term, &plain) orelse return term;
             const cut = words.cut(Stemmer.stem(word, &stem) orelse return term, out.len);
             @memcpy(out[0..cut.len], cut);
@@ -196,7 +196,7 @@ pub fn Stem(comptime language: Language) type {
 
 /// `term` with each U+2019 as `'`, in `out` where there is one; null where it
 /// is longer than any word that is stemmed.
-fn withPlainApostrophes(term: []const u8, out: *[machine.max_word]u8) ?[]const u8 {
+fn withPlainApostrophes(term: []const u8, out: *[snowball.max_word]u8) ?[]const u8 {
     if (term.len > out.len) return null;
     const typographic = "\u{2019}";
     if (std.mem.find(u8, term, typographic) == null) return term;
@@ -230,7 +230,8 @@ pub const Identifiers = struct {
             /// position the next part takes.
             within: ?Within = null,
 
-            const Within = struct {
+            /// A word whose parts are being given.
+            pub const Within = struct {
                 word: Token,
                 parts: identifier.Parts,
                 position: u32,
