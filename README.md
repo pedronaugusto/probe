@@ -130,7 +130,7 @@ a type with a `map` or an `Over` (`Chain` says how). An index records the names 
 not opened with others.
 
 A query is read from the query language (`Query.parse`) or built in code (`Query.Builder`):
-terms, phrases with slop, prefixes, fuzzy terms, regex terms, numeric ranges, and, or, not and boosts.
+terms, phrases with slop, prefixes, fuzzy terms, regex terms, ranges, and, or, not and boosts.
 `"segment mer"*` is a phrase whose last word is still being typed, and `segmnet~` finds `segment`. A
 search ranks by BM25 with block-max WAND, or sorts by any of the score, numeric fields and keywords
 declared with `.column = true`, and pages by cursor:
@@ -138,7 +138,13 @@ declared with `.column = true`, and pages by cursor:
 field's value, a date near today or a count of readers.
 
 `r.facets(io, &q, .{ .level = .{ .top = .literal(5) } })` counts the documents a query matches by the values
-of a field, and by ranges of a number: the list beside a page's hits.
+of a field, and by ranges of a number: the list beside a page's hits. `r.terms(io, .message, .{ .prefix =
+typed, .order = .documents })` gives the words that start with what was typed, those of the most documents
+first. `Builder.like` finds the documents most like a text, and `r.explain(io, &q, hit)` says what each
+clause made of a hit.
+
+`w.setNote(bytes)` keeps bytes of your own in the commits that follow, up to `Limits.note_bytes`, and
+`r.note()` gives them back: how far you had read what you index, to go on from there after a crash.
 
 For a search box, `.{ .lenient = true, .words = .any }` reads whatever is typed: what is no clause
 is words, and only the limits refuse it. `.weights` makes a title count for more than a body, and

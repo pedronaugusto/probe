@@ -154,6 +154,11 @@ lock: File,
 generation: u64,
 next_segment: u64,
 live: std.ArrayList(Live) = .empty,
+/// The caller's bytes: those the next commit keeps, those the last one kept,
+/// and those of a commit that failed once its files began to get their names.
+note: []const u8 = "",
+note_committed: []const u8 = "",
+note_unsettled: []const u8 = "",
 building: ?write.Builder = null,
 building_bytes: usize = 0,
 /// What the delete under way found, kept for its memory.
@@ -194,7 +199,7 @@ pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, o
         .generation = 0,
         .next_segment = 0,
     };
-    errdefer w.dropSegments();
+    errdefer w.drop();
     const max_block = w.maxBlock();
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -206,6 +211,8 @@ pub fn open(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, o
         };
         w.generation = m.generation;
         w.next_segment = m.next_segment;
+        w.note = try gpa.dupe(u8, m.note orelse "");
+        w.note_committed = try gpa.dupe(u8, w.note);
         try w.live.ensureTotalCapacity(gpa, m.segments.len);
         for (m.segments) |entry| {
             var held: Held.Handle = held: {
@@ -244,12 +251,16 @@ fn maxBlock(w: *const Writer) u32 {
 /// Closes the writer and lets its lock go; what is not committed is
 /// dropped. Its snapshots stay open.
 pub fn deinit(w: *Writer, io: Io) void {
-    w.dropSegments();
+    w.drop();
     w.lock.deinit(io);
     w.* = undefined;
 }
 
-fn dropSegments(w: *Writer) void {
+/// Frees all but the lock.
+fn drop(w: *Writer) void {
+    w.gpa.free(w.note);
+    w.gpa.free(w.note_committed);
+    w.gpa.free(w.note_unsettled);
     for (w.live.items) |*l| l.deinit(w.gpa);
     w.live.deinit(w.gpa);
     if (w.building) |*b| b.deinit();
@@ -261,6 +272,8 @@ fn dropSegments(w: *Writer) void {
 /// next leaves the snapshot as it is; `reopen` on it reads the newest
 /// commit.
 pub fn reader(w: *const Writer) Allocator.Error!Reader {
+    const note = try w.gpa.dupe(u8, w.note);
+    errdefer w.gpa.free(note);
     const segments = try w.gpa.alloc(Reader.Segment, w.live.items.len);
     var made: usize = 0;
     errdefer {
@@ -285,7 +298,16 @@ pub fn reader(w: *const Writer) Allocator.Error!Reader {
         .generation = w.generation,
         .serial = Reader.takeSerial(),
         .segments = segments,
+        .note = note,
     };
+}
+
+/// Keeps a copy of `bytes` in every commit from the next on, in place of
+/// what was kept; none where empty.
+pub fn setNote(w: *Writer, bytes: []const u8) Allocator.Error!void {
+    const note = try w.gpa.dupe(u8, bytes);
+    w.gpa.free(w.note);
+    w.note = note;
 }
 
 /// Adds `doc`, a value for each field of the schema. Its bytes, a text id's
@@ -461,7 +483,7 @@ pub fn refresh(w: *Writer, io: Io) AddError!void {
 pub fn commit(w: *Writer, io: Io) CommitError!u64 {
     try w.settle(io);
     try w.refresh(io);
-    var changed = w.generation == 0;
+    var changed = w.generation == 0 or !std.mem.eql(u8, w.note, w.note_committed);
     for (w.live.items) |l| changed = changed or !l.committed or l.changed;
     if (!changed) return w.generation;
     const generation = w.generation + 1;
@@ -498,6 +520,8 @@ pub fn commit(w: *Writer, io: Io) CommitError!u64 {
         .id = w.options.id,
         .fields = try Manifest.fieldsOf(a, w.schema),
         .segments = entries.items,
+        .format = Manifest.formatOf(w.note),
+        .note = if (w.note.len == 0) null else w.note,
     };
     var manifest_bytes: std.Io.Writer.Allocating = .init(a);
     manifest.write(&manifest_bytes.writer) catch return error.OutOfMemory;
@@ -505,6 +529,10 @@ pub fn commit(w: *Writer, io: Io) CommitError!u64 {
     try names.append(a, Manifest.name(&manifest_name, generation));
     try contents.append(a, manifest_bytes.written());
 
+    // What was kept of a commit that never got its manifest goes.
+    const note = try w.gpa.dupe(u8, w.note);
+    w.gpa.free(w.note_unsettled);
+    w.note_unsettled = note;
     w.unsettled = .commit;
     try publish(a, io, dir, names.items, contents.items, w.options.durability);
     w.landed(io, &manifest);
@@ -552,6 +580,9 @@ fn landed(w: *Writer, io: Io, manifest: *const Manifest) void {
     // The writer's state says so before anything can fail.
     w.generation = manifest.generation;
     w.unsettled = null;
+    w.gpa.free(w.note_committed);
+    w.note_committed = w.note_unsettled;
+    w.note_unsettled = "";
     var kept: usize = 0;
     var named: usize = 0;
     for (w.live.items) |*l| {
@@ -735,6 +766,8 @@ pub fn mergeStep(w: *Writer, io: Io, diagnostic: ?*merge.Diagnostic) MergeError!
         .id = w.options.id,
         .fields = try Manifest.fieldsOf(a, w.schema),
         .segments = entries.items,
+        .format = Manifest.formatOf(w.note_committed),
+        .note = if (w.note_committed.len == 0) null else w.note_committed,
     };
     var manifest_bytes: std.Io.Writer.Allocating = .init(a);
     manifest.write(&manifest_bytes.writer) catch return error.OutOfMemory;

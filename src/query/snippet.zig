@@ -192,7 +192,7 @@ const Search = struct {
             .best => |x| for (x.clauses) |*c| try s.gatherLeaves(c),
             .boost => |b| try s.gatherLeaves(b.node),
             .adjust => |x| try s.gatherLeaves(x.node),
-            .range, .has, .all, .none, .not => {},
+            .range, .between, .one_of, .has, .all, .none, .not => {},
         }
     }
 

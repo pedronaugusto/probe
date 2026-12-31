@@ -50,6 +50,11 @@ const commits = [_][]const Doc{
 /// the second's documents, in one segment.
 const merged = [_][]const Doc{ commits[0], commits[1], commits[2], commits[2] };
 
+/// What each commit keeps of the caller's: the third writes nothing else
+/// where it is a merge's, which keeps the second's.
+const notes = [_][]const u8{ "", "one", "two", "three" };
+const merged_notes = [_][]const u8{ notes[0], notes[1], notes[2], notes[2] };
+
 /// The index's directory, made durably: its name synced into its parent, as
 /// a program gives the writer a directory a crash cannot lose.
 fn makeDir(io: Io) !Io.Dir {
@@ -104,12 +109,16 @@ pub const Operation = struct {
         var w: Writer = try .open(s.arena.allocator(), io, dir, &schema, .{ .merge = .{ .segments_per_tier = 2, .max_merge_at_once = 2 } });
         defer w.deinit(io);
         for ([_]u64{ 1, 2, 3 }, 0..) |id, serial| try add(&w, io, id, @intCast(serial), false);
+        try w.setNote(notes[1]);
         _ = try w.commit(io);
         s.acknowledged = 1;
+        try w.setNote(notes[2]);
         try add(&w, io, 4, 3, false);
         try w.delete(.{ .integer = 2 });
         _ = try w.commit(io);
         s.acknowledged = 2;
+        // The merge comes before the commit that would keep it.
+        try w.setNote(notes[3]);
         if (s.merge) {
             if (try w.mergeStep(io, null) == null) return error.NoMerge;
         } else {
@@ -175,8 +184,9 @@ pub const Operation = struct {
         // The last commit that returned, or the one under way.
         const last: usize = @min(s.acknowledged + 1, commits.len - 1);
         const held_by = if (s.merge) &merged else &commits;
-        for (held_by[s.acknowledged .. last + 1]) |want| {
-            if (want.len == held.items.len and for (want, held.items) |a, b| {
+        const noted_by = if (s.merge) &merged_notes else &notes;
+        for (held_by[s.acknowledged .. last + 1], noted_by[s.acknowledged .. last + 1]) |want, note| {
+            if (std.mem.eql(u8, note, r.note) and want.len == held.items.len and for (want, held.items) |a, b| {
                 if (!std.meta.eql(a, b)) break false;
             } else true) return;
         }

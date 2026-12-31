@@ -38,6 +38,14 @@ pub const Snippet = query.snippet.Snippet;
 /// How long snippets are, how many, and how much of a text they are sought in.
 pub const SnippetOptions = query.snippet.Options;
 
+/// What a query makes of one document, clause by clause:
+/// `Index(Doc).Reader.explain`.
+pub const Explanation = query.explain.Explanation;
+
+/// Which words of a text a query for others like it has:
+/// `Index(Doc).Query.Builder.like`.
+pub const LikeOptions = query.like.Options;
+
 /// Which segments a merge takes: Lucene's tiered policy.
 pub const MergePolicy = @import("merge.zig").Policy;
 
@@ -50,6 +58,8 @@ pub const MergeError = index.MergeError;
 pub const QueryParseError = index.QueryParseError;
 pub const SearchError = index.SearchError;
 pub const StoredError = index.StoredError;
+pub const TermsError = index.TermsError;
+pub const LikeError = query.like.Error;
 pub const SnippetError = query.snippet.Error;
 
 /// A document's place in its segment.

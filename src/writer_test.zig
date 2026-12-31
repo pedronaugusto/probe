@@ -374,6 +374,7 @@ test "a commit that runs out of memory keeps what was added and deleted for the 
             try put(&w, id_kind, .{ .id = 1, .serial = 1 }, true);
             try put(&w, id_kind, .{ .id = 2, .serial = 2 }, false);
             try put(&w, id_kind, .{ .id = 2, .serial = 3 }, true);
+            try w.setNote("read to 3");
             failing.fail_index = failing.alloc_index + n;
             if (w.commit(io)) |_| {} else |err| try expect.equal(error.OutOfMemory, err);
             failing.fail_index = std.math.maxInt(usize);
@@ -382,6 +383,7 @@ test "a commit that runs out of memory keeps what was added and deleted for the 
             try expectHolds(&w, &want);
             var r = try Reader.open(testing.allocator, io, tmp.dir, &schema, .{ .id = id_kind });
             defer r.deinit();
+            try testing.expectEqualStrings("read to 3", r.note);
             try snapshots.expectHolds(&r, &want);
             if (!failing.has_induced_failure) break;
         }

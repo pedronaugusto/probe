@@ -28,6 +28,7 @@ test {
     _ = @import("fuzzy_test.zig");
     _ = @import("order_test.zig");
     _ = @import("facets_test.zig");
+    _ = @import("dictionary_test.zig");
     _ = @import("query_test.zig");
     _ = @import("snippet_test.zig");
     _ = @import("parse_test.zig");

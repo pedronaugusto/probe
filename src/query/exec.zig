@@ -23,6 +23,11 @@
 //!   set of its terms' documents, at most `Limits.expansions` of them.
 //! - A range passes a column block whose least and greatest value lie
 //!   outside it whole.
+//! - Keywords between two are a stretch of places in a segment's dictionary.
+//!   A field with a column has each document's places, so it is a range over
+//!   them; one without makes the set of those terms' documents, at most
+//!   `Limits.expansions` of them.
+//! - Any of some keywords is the set of their documents.
 //! - The documents that have a value in a field are the set the segment
 //!   keeps of them.
 //! - A disjunction at the root runs block-max WAND for the best hits:
@@ -50,6 +55,7 @@ const ordering = @import("order.zig");
 const phrase = @import("phrase.zig");
 const fuzzy = @import("fuzzy.zig");
 const wand = @import("wand.zig");
+const best_of = @import("best.zig");
 const bm25 = @import("../bm25.zig");
 const Schema = @import("../Schema.zig");
 const Limits = @import("../Limits.zig");
@@ -119,7 +125,7 @@ pub fn search(gpa: Allocator, io: Io, snapshot: *const Reader, root: *const Node
         var sorter: ordering.Sorter = try .init(arena.allocator(), snapshot, options.order, options.top, options.after);
         return sorted(gpa, &run, &sorter, &report);
     }
-    var best: Best = .{ .gpa = gpa, .top = options.top, .after = options.after };
+    var best: Best = .{ .held = .{ .gpa = gpa, .top = options.top }, .after = options.after };
     defer best.deinit();
     for (snapshot.segments, 0..) |*s, place| {
         var it = try run.compile(s);
@@ -368,71 +374,40 @@ pub fn deinitSets(gpa: Allocator, sets: []bitmap.Bitmap) void {
 /// Past every document of a segment.
 const done = std.math.maxInt(u32);
 
-/// The best hits so far, the worst of them on top of a heap.
+/// The best hits so far.
 const Best = struct {
-    gpa: Allocator,
-    top: u32,
+    held: best_of.Of(Hit, ranksBefore),
     after: ?Hit = null,
-    heap: std.ArrayList(Hit) = .empty,
 
     fn deinit(b: *Best) void {
-        b.heap.deinit(b.gpa);
+        b.held.deinit();
     }
 
     /// The score a hit must pass to enter, once full: the worst held.
     fn threshold(b: *const Best) ?f32 {
-        return if (b.heap.items.len == b.top) b.heap.items[0].score else null;
+        const items = b.held.heap.items;
+        return if (items.len == b.held.top) items[0].score else null;
     }
 
     fn add(b: *Best, hit: Hit) Allocator.Error!void {
         // A page goes on from the hit that ended the one before.
         if (b.after) |after| if (!after.before(hit)) return;
-        const items = b.heap.items;
-        if (items.len == b.top) {
-            if (!hit.before(items[0])) return;
-            items[0] = hit;
-            b.down(0);
-            return;
-        }
-        try b.heap.append(b.gpa, hit);
-        var i = b.heap.items.len - 1;
-        while (i > 0) {
-            const parent = (i - 1) / 2;
-            if (!b.heap.items[parent].before(b.heap.items[i])) break;
-            std.mem.swap(Hit, &b.heap.items[parent], &b.heap.items[i]);
-            i = parent;
-        }
-    }
-
-    /// Moves the hit at `start` down to its place: a parent ranks after
-    /// its children.
-    fn down(b: *Best, start: usize) void {
-        const items = b.heap.items;
-        var i = start;
-        while (true) {
-            var worst = i;
-            for ([_]usize{ 2 * i + 1, 2 * i + 2 }) |child| {
-                if (child < items.len and items[worst].before(items[child])) worst = child;
-            }
-            if (worst == i) return;
-            std.mem.swap(Hit, &items[i], &items[worst]);
-            i = worst;
-        }
+        try b.held.add(hit);
     }
 
     fn finish(b: *Best) Allocator.Error![]Hit {
-        std.mem.sortUnstable(Hit, b.heap.items, {}, struct {
-            fn lessThan(_: void, a: Hit, c: Hit) bool {
-                return a.before(c);
-            }
-        }.lessThan);
-        return b.heap.toOwnedSlice(b.gpa);
+        _ = b.held.finish();
+        return b.held.heap.toOwnedSlice(b.held.gpa);
     }
 };
 
+fn ranksBefore(_: void, a: Hit, b: Hit) bool {
+    return a.before(b);
+}
+
 /// A query over a snapshot: its weights, from the snapshot's statistics,
 /// and the iterators of the segment being walked.
-const Run = struct {
+pub const Run = struct {
     arena: Allocator,
     io: Io,
     schema: []const Schema.Field,
@@ -453,7 +428,7 @@ const Run = struct {
     /// The steps fuzzy terms took through every segment's terms so far.
     fuzzy_steps: u32 = 0,
 
-    fn init(arena: Allocator, io: Io, snapshot: *const Reader, root: *const Node, limits: Limits) Error!Run {
+    pub fn init(arena: Allocator, io: Io, snapshot: *const Reader, root: *const Node, limits: Limits) Error!Run {
         const stats: Stats = try .of(arena, snapshot);
         return .{
             .arena = arena,
@@ -466,7 +441,7 @@ const Run = struct {
         };
     }
 
-    fn reset(r: *Run) void {
+    pub fn reset(r: *Run) void {
         _ = r.segment_arena.reset(.retain_capacity);
         r.tails = 0;
     }
@@ -502,11 +477,11 @@ const Run = struct {
 
 /// The snapshot's documents, and each text field's total length, deleted
 /// documents counted.
-const Stats = struct {
+pub const Stats = struct {
     docs: u64,
     totals: []u64,
 
-    fn of(arena: Allocator, snapshot: *const Reader) Allocator.Error!Stats {
+    pub fn of(arena: Allocator, snapshot: *const Reader) Allocator.Error!Stats {
         const totals = try arena.alloc(u64, snapshot.schema.len);
         @memset(totals, 0);
         var docs: u64 = 0;
@@ -525,21 +500,26 @@ const Stats = struct {
         return .{ .idf = term_idf, .params = f.bm25, .average = if (f.kind == .text) bm25.average(s.docs, s.totals[place]) else 1 };
     }
 
-    /// The idf of `bytes` in the field at `place`: its documents read from
-    /// each segment's dictionary and postings head.
+    /// The idf of `bytes` in the field at `place`.
     fn idf(s: *const Stats, io: Io, snapshot: *const Reader, place: u32, bytes: []const u8) Error!f32 {
+        return bm25.idf(s.docs, try s.docFreq(io, snapshot, place, bytes));
+    }
+
+    /// The documents, deleted ones counted, that hold `bytes` in the field at
+    /// `place`: read from each segment's dictionary and postings head.
+    pub fn docFreq(s: *const Stats, io: Io, snapshot: *const Reader, place: u32, bytes: []const u8) Error!u64 {
         var df: u64 = 0;
         for (snapshot.segments) |*seg| {
             const t = try seg.read().term(io, place, bytes) orelse continue;
             df += t.postings.docFreq();
         }
         if (df > s.docs) return error.Corrupt;
-        return bm25.idf(s.docs, df);
+        return df;
     }
 };
 
 /// The tree with each term's and phrase's weight in the snapshot.
-const Plan = union(enum) {
+pub const Plan = union(enum) {
     term: struct { term: Tree.Term, weight: bm25.Weight },
     /// Its last term, when a prefix, as `prefix` has it `cut`.
     phrase: struct { phrase: Tree.Phrase, weight: bm25.Weight, cut: bool },
@@ -549,6 +529,9 @@ const Plan = union(enum) {
     fuzzy: struct { field: u32, word: fuzzy.Word },
     regex: struct { field: u32, compiled: *Compiled },
     range: Tree.Range,
+    /// Their terms as the index holds them.
+    between: Tree.Between,
+    one_of: Tree.OneOf,
     has: u32,
     all,
     none,
@@ -563,7 +546,7 @@ const Plan = union(enum) {
 
 /// `bytes` as the index holds them in the field at `place`: cut to its
 /// longest term, as the field's terms were when they were indexed.
-fn heldAs(snapshot: *const Reader, place: u32, bytes: []const u8) []const u8 {
+pub fn heldAs(snapshot: *const Reader, place: u32, bytes: []const u8) []const u8 {
     const most = snapshot.options.term_bytes;
     return if (snapshot.schema[place].kind == .text) words.cut(bytes, most) else bytes[0..@min(bytes.len, most)];
 }
@@ -596,6 +579,16 @@ fn planOf(arena: Allocator, io: Io, snapshot: *const Reader, stats: *const Stats
         .fuzzy => |z| .{ .fuzzy = .{ .field = z.field, .word = try .of(arena, heldAs(snapshot, z.field, z.bytes), z.edits) } },
         .regex => |x| .{ .regex = .{ .field = x.field, .compiled = try Compiled.of(arena, x) } },
         .range => |r| .{ .range = r },
+        .between => |t| .{ .between = .{
+            .field = t.field,
+            .min = if (t.min) |bytes| heldAs(snapshot, t.field, bytes) else null,
+            .max = if (t.max) |bytes| heldAs(snapshot, t.field, bytes) else null,
+        } },
+        .one_of => |t| {
+            const terms = try arena.alloc([]const u8, t.terms.len);
+            for (terms, t.terms) |*h, bytes| h.* = heldAs(snapshot, t.field, bytes);
+            return .{ .one_of = .{ .field = t.field, .terms = terms } };
+        },
         .has => |place| if (schema[place].keepsPresence()) .{ .has = place } else .all,
         .all => .all,
         .none => .none,
@@ -628,7 +621,7 @@ fn plansOf(arena: Allocator, io: Io, snapshot: *const Reader, stats: *const Stat
 }
 
 /// A plan's iterator over one segment.
-const Iter = struct {
+pub const Iter = struct {
     /// The document it stands on, `done` past the last, null before the
     /// first.
     doc: ?u32 = null,
@@ -652,7 +645,7 @@ const Iter = struct {
 
     /// Its first document at or past `target`; where it stands when that
     /// is there already.
-    fn seek(it: *Iter, target: u32) Error!u32 {
+    pub fn seek(it: *Iter, target: u32) Error!u32 {
         if (it.doc) |d| if (d >= target) return d;
         const d: u32 = switch (it.kind) {
             .term => |t| try t.seek(target),
@@ -674,7 +667,7 @@ const Iter = struct {
     }
 
     /// The score of the document it stands on.
-    fn score(it: *const Iter) Error!f32 {
+    pub fn score(it: *const Iter) Error!f32 {
         return switch (it.kind) {
             .term => |t| t.score(),
             .phrase => |p| p.score(),
@@ -833,7 +826,7 @@ const Term = struct {
         return .{ .bound = wand.block(t.weight, t.reader.impacts()), .last = t.reader.blockLast() };
     }
 
-    fn length(t: *const Term) u32 {
+    pub fn length(t: *const Term) u32 {
         return if (t.keyword) 1 else t.segment.length(t.place, t.doc.?);
     }
 
@@ -1134,7 +1127,7 @@ const Adjust = struct {
     }
 };
 
-fn compileNode(r: *Run, seg: *const segment.read.Segment, plan: *const Plan) Error!Iter {
+pub fn compileNode(r: *Run, seg: *const segment.read.Segment, plan: *const Plan) Error!Iter {
     const arena = r.segment_arena.allocator();
     return switch (plan.*) {
         .term => |t| {
@@ -1146,11 +1139,9 @@ fn compileNode(r: *Run, seg: *const segment.read.Segment, plan: *const Plan) Err
         .prefix => |p| try prefixOf(r, seg, p.term, p.cut),
         .fuzzy => |z| try fuzzyOf(r, seg, z.field, z.word),
         .regex => |x| try regexOf(r, seg, x.field, x.compiled),
-        .range => |range| {
-            const it = try arena.create(Range);
-            it.* = .{ .segment = seg, .range = range, .cursor = .init(seg.valuesOf(range.field)) };
-            return .{ .kind = .{ .range = it } };
-        },
+        .range => |range| try rangeOf(r, seg, range),
+        .between => |t| try betweenOf(r, seg, t),
+        .one_of => |t| try oneOf(r, seg, t),
         .has => |place| {
             const present = try bitmap.Bitmap.fromView(arena, seg.present[place].?);
             const set = try arena.create(Set);
@@ -1312,6 +1303,40 @@ fn prefixAddresses(r: *Run, seg: *const segment.read.Segment, t: Tree.Term, cut:
         try addresses.append(arena, try field.address(entry.value));
     }
     return addresses.items;
+}
+
+fn rangeOf(r: *Run, seg: *const segment.read.Segment, range: Tree.Range) Error!Iter {
+    const it = try r.segment_arena.allocator().create(Range);
+    it.* = .{ .segment = seg, .range = range, .cursor = .init(seg.valuesOf(range.field)) };
+    return .{ .kind = .{ .range = it } };
+}
+
+/// The documents of the terms between `t`'s two: their places in the
+/// segment's dictionary are side by side.
+fn betweenOf(r: *Run, seg: *const segment.read.Segment, t: Tree.Between) Error!Iter {
+    const field = try seg.dictionary.field(t.field) orelse return .{ .kind = .none };
+    const from = if (t.min) |bytes| (try field.keys.rank(bytes)).before else 0;
+    const end = if (t.max) |bytes| end: {
+        const place = try field.keys.rank(bytes);
+        break :end place.before +| @intFromBool(place.held);
+    } else field.terms;
+    if (from >= end) return .{ .kind = .none };
+    if (r.schema[t.field].column) return rangeOf(r, seg, .{ .field = t.field, .min = from, .max = end - 1 });
+    if (end - from > r.limits.expansions) return error.TooManyTerms;
+    const addresses = try r.segment_arena.allocator().alloc(segment.terms.Address, @intCast(end - from));
+    for (addresses, from..) |*address, place| address.* = try field.address(place);
+    return setOf(r, seg, addresses);
+}
+
+/// The documents of any of `t`'s terms.
+fn oneOf(r: *Run, seg: *const segment.read.Segment, t: Tree.OneOf) Error!Iter {
+    const field = try seg.dictionary.field(t.field) orelse return .{ .kind = .none };
+    var addresses: std.ArrayList(segment.terms.Address) = .empty;
+    for (t.terms) |bytes| {
+        try r.walked();
+        if (try field.lookup(bytes)) |address| try addresses.append(r.segment_arena.allocator(), address);
+    }
+    return setOf(r, seg, addresses.items);
 }
 
 /// The documents of the terms at `addresses` in `seg`, as one set.

@@ -8,7 +8,11 @@
 //! newest generation is the index; older ones stay for the readers of
 //! other processes until the writer's retention lets them go.
 //!
-//! What is read is checked: the format this build reads (`VersionTooOld`
+//! A manifest is of format 3, or, where the caller keeps bytes of its own in
+//! the commit (`note`), of format 4: an index without them opens in a build
+//! that knows none.
+//!
+//! What is read is checked: a format this build reads (`VersionTooOld`
 //! or `VersionTooNew` otherwise), the generation the name says, the ids'
 //! kind, the fields, the term length and the document length the index is
 //! opened with (`SchemaMismatch` otherwise), a generation and a next segment
@@ -22,7 +26,7 @@
 //! This file is internal. `probe.zig` is the package.
 const std = @import("std");
 const aegis = @import("aegis");
-const strand = @import("strand");
+const json = @import("strand").json;
 const Schema = @import("Schema.zig");
 const Analyzer = @import("Analyzer.zig");
 const IdKind = @import("ids.zig").Kind;
@@ -30,15 +34,17 @@ const IdKind = @import("ids.zig").Kind;
 const Allocator = std.mem.Allocator;
 const Manifest = @This();
 
-/// The format this build writes, and the only one it reads.
-pub const current_format: u16 = 3;
+/// The format of a manifest without a note, the first this build reads.
+pub const plain_format: u16 = 3;
+/// The format of one with a note, the last this build reads.
+pub const noted_format: u16 = 4;
 
 /// The last generation, and the last next segment number, a manifest holds:
 /// half of what a `u64` counts to, so a writer that counts on from either
 /// never comes to the end.
 pub const last_number: u64 = std.math.maxInt(u63);
 
-format: u16 = current_format,
+format: u16 = plain_format,
 /// The commit's generation: each commit's is one past the one before.
 generation: u64,
 /// The number the next segment written will take.
@@ -53,6 +59,15 @@ document_bytes: u32,
 id: IdKind,
 fields: []const Field,
 segments: []const Segment,
+/// The bytes the caller keeps in the commit, never empty; written as base64.
+note: ?[]const u8 = null,
+
+pub const strand = .{ .fields = .{ .note = .{ .as = .base64, .omit = .null_value } } };
+
+/// The format a manifest of `bytes`, the caller's, is written in.
+pub fn formatOf(bytes: []const u8) u16 {
+    return if (bytes.len == 0) plain_format else noted_format;
+}
 
 /// A field as a manifest records it: what the index's files depend on. A
 /// field's scoring parameters are read when a query is scored and are not
@@ -130,7 +145,7 @@ pub const WriteError = std.Io.Writer.Error;
 
 /// Writes `m` as its manifest file's bytes.
 pub fn write(m: Manifest, out: *std.Io.Writer) WriteError!void {
-    strand.json.write(out, m, .{ .whitespace = .indent_2 }) catch |err| switch (err) {
+    json.write(out, m, .{ .whitespace = .indent_2 }) catch |err| switch (err) {
         error.WriteFailed => return error.WriteFailed,
         else => aegis.assert.never("a manifest's every value has a JSON spelling"),
     };
@@ -199,17 +214,19 @@ fn read(c: Context, bytes: []const u8) ParseError!Manifest {
     // The format first, so an older or a newer manifest is told from a
     // broken one.
     const Format = struct { format: u16 };
-    const format = strand.json.parseLeaky(Format, c.arena, bytes, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+    const format = json.parseLeaky(Format, c.arena, bytes, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.Corrupt,
     };
     if (format.format == 0) return error.Corrupt;
-    if (format.format < current_format) return error.VersionTooOld;
-    if (format.format > current_format) return error.VersionTooNew;
-    const m = strand.json.parseLeaky(Manifest, c.arena, bytes, .{}) catch |err| switch (err) {
+    if (format.format < plain_format) return error.VersionTooOld;
+    if (format.format > noted_format) return error.VersionTooNew;
+    const m = json.parseLeaky(Manifest, c.arena, bytes, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.Corrupt,
     };
+    const note = m.note orelse "";
+    if ((m.note != null and note.len == 0) or m.format != formatOf(note)) return error.Corrupt;
     if (m.generation != c.expected.generation) return error.Corrupt;
     if (m.generation > last_number or m.next_segment > last_number) return error.Corrupt;
     if (m.id != c.expected.id) {

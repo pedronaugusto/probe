@@ -23,6 +23,10 @@
 //!   1; the pattern folded as a text field folds its terms (`pattern.zig`).
 //! - `range`: the documents whose column value lies in its bounds, both
 //!   included, scored 1; of several values, any of them.
+//! - `between`: the documents holding a term of a keyword field that lies
+//!   between its two in the order of their bytes, both included, scored 1.
+//! - `one_of`: the documents holding any of its terms of a keyword field,
+//!   scored 1.
 //! - `has`: the documents that have a value in the field, scored 1.
 //! - `all`: every document, scored 1; `none`: no document.
 //! - `and`: the documents every child matches, a `not` child among them
@@ -60,6 +64,8 @@ pub const Node = union(enum) {
     fuzzy: Fuzzy,
     regex: Regex,
     range: Range,
+    between: Between,
+    one_of: OneOf,
     /// The field's place in the schema.
     has: u32,
     all,
@@ -113,6 +119,20 @@ pub const Range = struct {
     field: u32,
     min: u64,
     max: u64,
+};
+
+/// Terms of a keyword field from `min` to `max` in the order of their bytes,
+/// both included; null for no bound.
+pub const Between = struct {
+    field: u32,
+    min: ?[]const u8,
+    max: ?[]const u8,
+};
+
+/// Terms of a keyword field, any number of them.
+pub const OneOf = struct {
+    field: u32,
+    terms: []const []const u8,
 };
 
 pub const AtLeast = struct {
@@ -203,6 +223,8 @@ fn checkAt(node: *const Node, schema: []const Schema.Field, limits: Limits, held
             held.pattern_bytes += r.bytes;
         },
         .range => |r| if ((try fieldOf(schema, r.field)).kind != .numeric) return error.Invalid,
+        .between => |t| if ((try fieldOf(schema, t.field)).kind != .keyword) return error.Invalid,
+        .one_of => |t| if ((try fieldOf(schema, t.field)).kind != .keyword) return error.Invalid,
         .has => |place| if ((try fieldOf(schema, place)).kind == .stored) return error.Invalid,
         .all, .none => {},
         .@"and", .@"or" => |children| for (children) |*c| try checkAt(c, schema, limits, held, depth + 1),

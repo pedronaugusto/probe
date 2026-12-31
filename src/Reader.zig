@@ -100,6 +100,9 @@ generation: u64,
 /// own in the process.
 serial: u64 = 0,
 segments: []Segment,
+/// The bytes the caller keeps in the commit; of a writer's snapshot, those
+/// its next commit will keep.
+note: []const u8 = "",
 /// How many times the newest manifest was read again before this one
 /// opened whole: a manifest whose files a writer removed meanwhile, or a
 /// listing it hid its manifests from.
@@ -131,6 +134,7 @@ pub fn reopen(r: *const Reader, io: Io) OpenError!Reader {
 pub fn deinit(r: *Reader) void {
     for (r.segments) |*s| s.deinit(r.gpa);
     r.gpa.free(r.segments);
+    r.gpa.free(r.note);
     r.* = undefined;
 }
 
@@ -173,6 +177,8 @@ fn attempt(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, op
     for (m.segments) |entry| {
         segments.appendAssumeCapacity(try segmentOf(gpa, io, dir, schema, options, entry, previous));
     }
+    const note = try gpa.dupe(u8, m.note orelse "");
+    errdefer gpa.free(note);
     return .{
         .gpa = gpa,
         .dir = .of(dir),
@@ -180,6 +186,7 @@ fn attempt(gpa: Allocator, io: Io, dir: Io.Dir, schema: []const Schema.Field, op
         .options = options,
         .generation = generation,
         .segments = try segments.toOwnedSlice(gpa),
+        .note = note,
     };
 }
 

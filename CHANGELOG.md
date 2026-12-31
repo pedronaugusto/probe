@@ -8,6 +8,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- A range of a keyword field, by its bytes: `path:[src/a TO src/f]`, `at:[2026-12 TO *]`, or `Index(Doc).Query.Builder.between`. On a field declared with `.column` it holds any number of values; on another at most `Limits.expansions` of a segment's. It was `QueryProblem.wrong_kind`.
+- `Index(Doc).Query.Builder.oneOf` finds the documents whose keyword is any of a list, as one clause however long the list is.
+- `Index(Doc).Reader.terms` gives a field's terms by prefix, each with how many documents hold it, in the order of their bytes or the most held first: what completes a word as it is typed. `Index(Doc).TermOptions`, `Index(Doc).Terms` and `TermsError`.
+- `Index(Doc).Reader.explain` says what a query makes of one document: each clause, whether it matches, what it scores and the numbers BM25 made that of; `{f}` prints it. `Explanation` and `Index(Doc).Explained`.
+- `Index(Doc).Query.Builder.like` finds the documents most like a text, one of the index or not, by the words that say most about it. `LikeOptions` and `LikeError`.
+- `Index(Doc).Writer.setNote` keeps bytes of the caller's own in every commit that follows, up to `Limits.note_bytes`, and `Index(Doc).Reader.note` gives them back: how far a program had read what it indexes. An index that has them is of format 4, which probe 0.3 does not open; any other stays format 3.
 - `probe.analysis.Stem` is a stage that makes of each term its stem, so `houses` finds `housing`: `Chain(.{ Words, Casefold, Stem(.english) })`. `probe.analysis.Language` has 36 languages, the stemmers of Snowball 3.2.1. The start of a word in a query is stemmed too. A program carries only the languages it names.
 - `Index(Doc).Reader.facets` counts the documents a query matches by the values of a field and by ranges of them, for a page's list of levels, hosts or prices beside its hits: `r.facets(io, &q, .{ .level = .{ .top = .literal(5) } })`. Every count is exact, across segments too, and one walk of the documents serves all the fields asked. A field is numeric, or a keyword declared with `.column`. `Index(Doc).FacetOptions`, `Index(Doc).Facet`, `Index(Doc).Facets` and `Index(Doc).FacetCounts`; `Schema.sameNumber`.
 

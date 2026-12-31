@@ -30,6 +30,15 @@ pub const pattern = @import("query/pattern.zig");
 /// How many matching documents have each value of a field.
 pub const facets = @import("query/facets.zig");
 
+/// A field's terms, and how many live documents hold each.
+pub const dictionary = @import("query/dictionary.zig");
+
+/// Why a document scores as it does.
+pub const explain = @import("query/explain.zig");
+
+/// A query for the documents like a text.
+pub const like = @import("query/like.zig");
+
 /// Upper bounds on scores, for block-max WAND.
 pub const wand = @import("query/wand.zig");
 

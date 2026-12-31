@@ -37,6 +37,10 @@
 //!   for no bound; `field:5` the one value. A number is an integer, negative
 //!   only on a signed field; on a field of floats a decimal, `-2.5e3`; on one
 //!   of booleans `true` or `false`.
+//! - `field:[a TO b]` on a keyword field is the values from `a` to `b` in the
+//!   order of their bytes, both included, either `*` for no bound: a word up
+//!   to a blank or a `]`, or a quoted text. `"*"` and `"TO"` in quotes are
+//!   those bytes.
 //! - `field:*` is the documents that have a value in the field: all of them
 //!   where it has one always. An empty text is a value.
 //! - `*` alone (or `*:*`) matches every document; `^2.5` after a clause boosts it.
@@ -98,8 +102,8 @@ pub const Problem = enum {
     /// A field the schema does not have.
     unknown_field,
     /// A clause the field does not take: a phrase on a text field without
-    /// positions, a word or prefix on a numeric field, a range on one that
-    /// is not numeric, anything on one that is only stored.
+    /// positions, a word or prefix on a numeric field, a range on a
+    /// text field, anything on one that is only stored.
     wrong_kind,
     /// A number, or a `true` or `false`, that does not read, or does not
     /// fit the field.
@@ -861,23 +865,58 @@ const Parser = struct {
         return try p.node(.{ .regex = .{ .field = place, .pattern = prepared.source, .fold = fold, .bytes = prepared.bytes } });
     }
 
-    /// `[a TO b]` in the numeric field at `place`.
+    /// `[a TO b]` in the numeric or keyword field at `place`.
     fn range(p: *Parser, place: u32) Error!?Node {
         const open = p.at;
-        if (p.schema[place].kind != .numeric) return p.fail(open, .wrong_kind, error.Invalid);
+        const texts = switch (p.schema[place].kind) {
+            .numeric => false,
+            .keyword => true,
+            .text, .stored => return p.fail(open, .wrong_kind, error.Invalid),
+        };
         p.at += 1;
         p.skipSpace();
-        const min = (try p.bound(place)).min;
+        const min: Bound = if (texts) .{ .text = try p.textBound() } else .{ .number = try p.bound(place) };
         p.skipSpace();
         if (!p.keyword("TO")) return p.fail(p.at, if (p.at == p.text.len) .unclosed_range else .unexpected, error.Invalid);
         p.at += 2;
         p.skipSpace();
-        const max = (try p.bound(place)).max;
+        const max: Bound = if (texts) .{ .text = try p.textBound() } else .{ .number = try p.bound(place) };
         p.skipSpace();
         if (p.at == p.text.len) return p.fail(open, .unclosed_range, error.Invalid);
         if (p.text[p.at] != ']') return p.fail(p.at, .unexpected, error.Invalid);
         p.at += 1;
-        return try p.node(.{ .range = .{ .field = place, .min = min, .max = max } });
+        if (texts) return try p.node(.{ .between = .{ .field = place, .min = min.text, .max = max.text } });
+        return try p.node(.{ .range = .{ .field = place, .min = min.number.min, .max = max.number.max } });
+    }
+
+    const Bound = union { number: Schema.Bounds, text: ?[]const u8 };
+
+    /// A keyword range's bound: null for `*`, else a quoted text, or a word up
+    /// to a blank or a `]`; a `\` takes the next byte as it is.
+    fn textBound(p: *Parser) Error!?[]const u8 {
+        if (p.at == p.text.len) return p.fail(p.at, .unclosed_range, error.Invalid);
+        const start = p.at;
+        const quoted = p.text[start] == '"';
+        if (quoted) p.at += 1;
+        var out: std.ArrayList(u8) = .empty;
+        while (p.at < p.text.len) : (p.at += 1) {
+            const c = p.text[p.at];
+            if (quoted) {
+                if (c == '"') {
+                    p.at += 1;
+                    return out.items;
+                }
+            } else if (std.ascii.isWhitespace(c) or c == ']') break;
+            if (c == '\\') {
+                p.at += 1;
+                if (p.at == p.text.len) return p.fail(p.at - 1, .unexpected, error.Invalid);
+            }
+            try out.append(p.arena, p.text[p.at]);
+        }
+        if (quoted) return p.fail(start, .unclosed_quote, error.Invalid);
+        if (p.at == start) return p.fail(start, .unexpected, error.Invalid);
+        if (std.mem.eql(u8, p.text[start..p.at], "*")) return null;
+        return out.items;
     }
 
     /// A range's bound: `*` for none, else a number.

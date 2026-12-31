@@ -20,12 +20,16 @@ In:
 - An analysis of the caller's own: a tokenizer and stages after it, given as types, some of them probe's
   (accents, stop words, synonyms, n-grams).
 - Queries: terms, phrases with slop, a phrase whose last word is a prefix, prefixes, fuzzy terms, regex
-  terms, `and`, `or`, `not`, at least N of, best of, field scoping, numeric ranges, documents that have a
-  value, `all`, boosts, a score adjusted by a field.
+  terms, `and`, `or`, `not`, at least N of, best of, field scoping, ranges of numbers and of keywords, any
+  of a set of keywords, documents that have a value, `all`, boosts, a score adjusted by a field, and the
+  documents most like a text.
 - Ranking: BM25 with `k1` and `b` per field, top-k by block-max WAND (disjunctions) and block-max
   conjunction, counting, sorting by several keys: the score, a numeric field, a keyword's text.
 - A hit's snippets, its matches told by position.
 - A query's documents counted by the values of a field, and by ranges of them.
+- A field's terms, by prefix, each with how many documents hold it, in order or the most held first.
+- A document's score explained, clause by clause.
+- Bytes of the caller's own kept in a commit.
 - Updates: add, delete by external id, every document added with it, delete what a query matches, delete
   all, update; `refresh` for visibility in this process, `commit` for durability; merges under a tiered
   policy, run by the program.
@@ -44,11 +48,6 @@ Not there yet, with the place each has in what follows:
 
 - Indexing on several tasks: each task fills a segment builder of its own, and the writer takes the closed
   segments; searching in parallel: a sorted search already ranks each segment apart and joins the lists.
-- A field's terms by prefix with counts: the dictionary's walk, each term's document count at the head of
-  its postings. Sets and ranges of terms: the same walk between two keys, into the set a prefix makes.
-- Explained scores: each iterator tells the parts its `score` sums, on one document.
-- More like this: a document's terms from its stored text through its field's analysis, the best by idf,
-  as a disjunction.
 
 ## Index layout
 
@@ -99,6 +98,12 @@ term length and the document length
 another kind, with other fields or under another of the two limits is `SchemaMismatch`, a healthy index
 refused, with a diagnostic naming the first difference. A text field's `k1` and `b` are read when a
 query is scored, never stored, so changing them never refuses an index.
+
+**The caller's own bytes** are in the manifest, so they are of the commit they were set before and no
+other: a program that writes there how far it had read what it indexes finds, after a crash, the place
+its documents go up to. The writer keeps them from commit to commit, and a merge writes the last commit's
+again. A manifest with them is of format 4, and any other of format 3, so an index without them opens in
+a build of probe that knows none.
 
 **The writer lock** is std's advisory lock on a lock file in the index directory (`flock` on POSIX,
 `LockFileEx` on Windows): the kernel releases it when the process dies, so a crashed writer never leaves
@@ -167,6 +172,27 @@ Deleted documents are dropped as hits are collected.
 documents that hold the words before it, its terms' positions merged. It scores by the words given whole.
 Every term it expands to keeps a place in its postings while the query runs, so the phrases of a query share
 one `Limits.expansions`.
+
+**Keywords by range and by set.** A segment's dictionary gives a keyword its place among the field's in
+the order of their bytes, so the keywords between two are the places between two, found without a walk. A
+field with a column has each document's places in it, and the range is one of numbers, however many
+keywords lie in it; one without reads those terms' postings into a set, at most `Limits.expansions` of
+them. Both bounds are included, as a number's are. Any of a set of keywords is one clause and one lookup
+each: a list of ten thousand names whose documents may be seen is what it is for, so its length is the
+caller's to bound.
+
+**A field's terms** are read from the segments' dictionaries, walked side by side from the prefix on. A
+term's documents are counted at the head of its postings, and in a segment with deletions by reading them,
+so a count is of live documents and a term of none is not given.
+
+**Explaining a score** runs each clause on its own, by the iterator a search runs, on the one document, so
+what is told is what was scored, to the bit. A clause that does not match is told too: the question is as
+often why a document was not found.
+
+**The documents like a text** are those that hold any of its terms with the most weight: how often the text
+has the term, times its idf. Terms of one document, or of more than half of them, are left out unless the
+caller says otherwise. The text is given, not a document's id, so one that is in no index will do and the
+field need not be stored.
 
 **Fuzzy terms.** A fuzzy term matches the terms within 1 or 2 edits of it, an edit being a code point added,
 dropped, changed or swapped with the next. The walk of the dictionary keeps a row of the edit table for each

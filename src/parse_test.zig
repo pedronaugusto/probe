@@ -50,6 +50,10 @@ fn equalAll(a: []const Node, b: []const Node) bool {
     return true;
 }
 
+fn sameBound(a: ?[]const u8, b: ?[]const u8) bool {
+    return if (a) |x| b != null and std.mem.eql(u8, x, b.?) else b == null;
+}
+
 fn equal(a: *const Node, b: *const Node) bool {
     if (std.meta.activeTag(a.*) != std.meta.activeTag(b.*)) return false;
     return switch (a.*) {
@@ -61,6 +65,7 @@ fn equal(a: *const Node, b: *const Node) bool {
             if (!std.mem.eql(u8, x, y)) break false;
         } else true,
         .range => |r| std.meta.eql(r, b.range),
+        .between => |t| t.field == b.between.field and sameBound(t.min, b.between.min) and sameBound(t.max, b.between.max),
         .has => |place| place == b.has,
         .all, .none => true,
         .@"and", .@"or" => |children| {
@@ -71,7 +76,7 @@ fn equal(a: *const Node, b: *const Node) bool {
         .not => |child| equal(child, b.not),
         .boost => |x| x.by == b.boost.by and equal(x.node, b.boost.node),
         // The language has no word for one.
-        .adjust => false,
+        .adjust, .one_of => false,
     };
 }
 
@@ -189,6 +194,21 @@ test "a float field takes decimals, and a boolean one true or false" {
     for ([_][]const u8{ "open:yes", "open:TRUE", "open:1" }) |text| try expectFails(text, error.Invalid, 5, .bad_number);
 }
 
+test "a keyword's range is of the texts between two" {
+    for ([_]struct { []const u8, ?[]const u8, ?[]const u8 }{
+        .{ "level:[a TO b]", "a", "b" },
+        .{ "level:[ 2026-12-31T08:00  TO  * ]", "2026-12-31T08:00", null },
+        .{ "level:[* TO b*]", null, "b*" },
+        .{ "level:[* TO *]", null, null },
+        .{ "level:[\"*\" TO \"a b]\"]", "*", "a b]" },
+        .{ "level:[\"\" TO \"a\\\"b\"]", "", "a\"b" },
+        .{ "level:[a\\] TO TO]", "a]", "TO" },
+    }) |case| {
+        const text, const min, const max = case;
+        try expectReads(text, .{ .between = .{ .field = level, .min = min, .max = max } });
+    }
+}
+
 test "a field that is only stored takes no clause" {
     for ([_][]const u8{ "url:a", "url:a*", "url:\"a\"", "url:/a/", "url:[1 TO 2]", "url:*" }) |text| try expectFails(text, error.Invalid, 4, .wrong_kind);
     try expect.failure(error.Invalid, read("a", .{ .fields = &.{"url"} }));
@@ -211,7 +231,14 @@ test "a query that does not read says where and why" {
     try expectFails("alpha)", error.Invalid, 5, .unexpected);
     try expectFails("nope:alpha", error.Invalid, 0, .unknown_field);
     try expectFails("title:\"a b\"", error.Invalid, 6, .wrong_kind);
-    try expectFails("level:[1 TO 2]", error.Invalid, 6, .wrong_kind);
+    try expectFails("title:[1 TO 2]", error.Invalid, 6, .wrong_kind);
+    try expectFails("level:[a TO", error.Invalid, 11, .unclosed_range);
+    try expectFails("level:[a", error.Invalid, 8, .unclosed_range);
+    try expectFails("level:[a TO b", error.Invalid, 6, .unclosed_range);
+    try expectFails("level:[a b]", error.Invalid, 9, .unexpected);
+    try expectFails("level:[a TO ]", error.Invalid, 12, .unexpected);
+    try expectFails("level:[\"a TO b]", error.Invalid, 7, .unclosed_quote);
+    try expectFails("level:[a TO b\\", error.Invalid, 13, .unexpected);
     try expectFails("level:abc~3", error.Invalid, 10, .bad_number);
     try expectFails("n:5~1", error.Invalid, 2, .wrong_kind);
     try expectFails("body:a-b~", error.Invalid, 5, .prefix_words);
@@ -452,7 +479,7 @@ fn print(out: *std.Io.Writer, node: *const Node) !void {
         .range => |r| try out.print("n:[{d} TO {d}]", .{ r.min, r.max }),
         .has => |place| try out.print("{s}:*", .{schema[place].name}),
         .all => try out.writeAll("*"),
-        .none, .adjust, .at_least, .best => unreachable, // unreachable: `treeOf` makes none
+        .none, .adjust, .at_least, .best, .between, .one_of => unreachable, // unreachable: `treeOf` makes none
         .@"and", .@"or" => |children| {
             try out.writeByte('(');
             for (children, 0..) |*c, i| {

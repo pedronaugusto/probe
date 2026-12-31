@@ -35,7 +35,10 @@ fn manifestOf(s: *shakedown.Source, buffer: []Manifest.Segment) Manifest {
         };
         number += gen.intRange(s, u64, 1, 1000);
     }
+    const note = ([_]?[]const u8{ null, "\x00\xff", "offset 12", null })[gen.intRange(s, usize, 0, 3)];
     return .{
+        .format = Manifest.formatOf(note orelse ""),
+        .note = note,
         .generation = generation,
         .next_segment = number + gen.intRange(s, u64, 0, 3),
         .term_bytes = gen.intRange(s, u16, 1, 255),
@@ -60,6 +63,8 @@ fn expectSame(want: Manifest, got: Manifest) !void {
     try expect.equal(want.term_bytes, got.term_bytes);
     try expect.equal(want.document_bytes, got.document_bytes);
     try expect.equal(want.id, got.id);
+    try expect.equal(want.note == null, got.note == null);
+    if (want.note) |note| try testing.expectEqualStrings(note, got.note.?);
     try expect.equal(want.fields.len, got.fields.len);
     for (want.fields, got.fields) |w, g| {
         try testing.expectEqualStrings(w.name, g.name);
@@ -139,11 +144,11 @@ fn breaks(_: void, case: *shakedown.Case) anyerror!void {
             break :blk error.Corrupt;
         },
         .older => blk: {
-            m.format = gen.intRange(s, u16, 1, Manifest.current_format - 1);
+            m.format = gen.intRange(s, u16, 1, Manifest.plain_format - 1);
             break :blk error.VersionTooOld;
         },
         .newer => blk: {
-            m.format = gen.intRange(s, u16, Manifest.current_format + 1, std.math.maxInt(u16));
+            m.format = gen.intRange(s, u16, Manifest.noted_format + 1, std.math.maxInt(u16));
             break :blk error.VersionTooNew;
         },
         .order => blk: {
@@ -277,6 +282,19 @@ test "a manifest is written to be read by a person" {
     , bytes);
 }
 
+test "a note is written under a format of its own, and one without the other is refused" {
+    var m: Manifest = .{ .generation = 1, .next_segment = 0, .term_bytes = 255, .document_bytes = 1, .id = .integer, .fields = &.{}, .segments = &.{}, .note = "offset 12", .format = Manifest.noted_format };
+    const bytes = try written(testing.allocator, m);
+    defer testing.allocator.free(bytes);
+    try testing.expect(std.mem.find(u8, bytes, "\"note\": \"b2Zmc2V0IDEy\"") != null);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for ([_]struct { u16, ?[]const u8 }{ .{ Manifest.plain_format, "a" }, .{ Manifest.noted_format, null }, .{ Manifest.noted_format, "" }, .{ Manifest.plain_format, "" } }) |case| {
+        m.format, m.note = case;
+        try expect.failure(error.Corrupt, Manifest.parse(arena.allocator(), .init(try written(arena.allocator(), m)), expectedOf(m)));
+    }
+}
+
 fn names(_: void, case: *shakedown.Case) anyerror!void {
     const s = case.source;
     var buffer: [Manifest.name_bytes]u8 = undefined;
@@ -295,7 +313,7 @@ test "names and generations map one to one" {
 }
 
 fn keepsRules(m: Manifest) !void {
-    try testing.expect(m.format == Manifest.current_format);
+    try testing.expect(m.format == Manifest.formatOf(m.note orelse "") and (m.note == null or m.note.?.len > 0));
     var before: ?u64 = null;
     for (m.segments) |segment| {
         if (before) |b| try testing.expect(segment.number > b);

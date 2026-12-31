@@ -106,6 +106,112 @@ test "a commit gives its generation, and a merge step its report, null when none
     try expect.equal(null, try w.mergeStep(io));
 }
 
+test "a hit's score is explained by its clauses, one that does not match among them" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const w = try filled(tmp.dir);
+    defer w.deinit(io);
+    const r = try w.reader();
+    defer r.deinit();
+    var q = try parsed("level:ERR (message:merge OR message:slow)");
+    defer q.deinit();
+    var hits = try r.search(io, &q, .{});
+    defer hits.deinit();
+    var e = try r.explain(io, &q, hits.hits[0]);
+    defer e.deinit();
+    try expect.equal(hits.hits[0].score, e.whole.score);
+    const level = e.whole.parts[0];
+    const words = e.whole.parts[1];
+    try expect.equal(e.whole.score, level.score + words.score);
+    try expect.equal(@as(f32, 1), level.clause.term.bm25.?.frequency);
+    try testing.expectEqualStrings("message", words.parts[0].clause.term.field);
+    try testing.expect(words.parts[0].matches and !words.parts[1].matches);
+    try expect.equal(null, words.parts[1].clause.term.bm25);
+    const text = try testing.allocator.print("{f}", .{e.whole});
+    defer testing.allocator.free(text);
+    try expect.equal(@as(usize, 4), std.mem.count(u8, text, "\n"));
+    try testing.expect(std.mem.endsWith(u8, text, "\n    no match message:slow"));
+    // A document the query does not find is explained as well.
+    var other = try r.explain(io, &q, (try r.find(.fromRaw(1))).?);
+    defer other.deinit();
+    try testing.expect(!other.whole.matches and !other.whole.parts[0].matches and other.whole.parts[1].matches);
+}
+
+test "a text finds the documents that share the words that say most about it" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const w = try Index.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none });
+    defer w.deinit(io);
+    const texts = [_][]const u8{
+        "the writer closes the segment",
+        "the reader opens the manifest",
+        "the merge of the segment and the manifest",
+        "the disk is full",
+        "the Segment merge failed",
+    };
+    for (texts, 1..) |t, seq| try w.add(io, entry(seq, 0, "INFO", t));
+    try w.refresh(io);
+    const r = try w.reader();
+    defer r.deinit();
+    var b: Index.Query.Builder = .init(testing.allocator);
+    defer b.deinit();
+    // `the` is in every text, and `disk` in one alone.
+    const clause = try b.like(r, io, .message, "the merge of a SEGMENT on the disk", .{});
+    try expect.equal(@as(usize, 2), clause.node.@"or".len);
+    var q = try b.build(clause);
+    defer q.deinit();
+    var hits = try r.search(io, &q, .{});
+    defer hits.deinit();
+    var buffer: [8]u64 = undefined;
+    try expect.equalSlices(u64, &.{ 5, 3, 1 }, seqs(hits.hits, &buffer));
+    // The heaviest word alone, which the text repeats.
+    const one = try b.like(r, io, .message, "manifest segment manifest", .{ .terms = 1 });
+    try testing.expectEqualStrings("manifest", one.node.@"or"[0].term.bytes);
+    const rare = try b.like(r, io, .message, "manifest segment manifest", .{ .in_text = 2 });
+    try expect.equal(@as(usize, 1), rare.node.@"or".len);
+    try testing.expect((try b.like(r, io, .message, "nothing shared", .{})).node == .none);
+}
+
+test "a commit keeps the caller's bytes, and a merge leaves them as they are" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const options: Index.Options = .{ .durability = .none, .limits = .{ .note_bytes = 4 }, .merge = .{ .segments_per_tier = 2, .max_merge_at_once = 2 } };
+    {
+        const w = try Index.openWriter(testing.allocator, io, tmp.dir, options);
+        defer w.deinit(io);
+        for (entries[0..3]) |e| {
+            try w.add(io, e);
+            _ = try w.commit(io);
+        }
+        const plain = try w.reader();
+        defer plain.deinit();
+        try testing.expectEqualStrings("", plain.note());
+        try expect.failure(error.NoteTooLong, w.setNote("12345"));
+        // Bytes alone are a change to commit, and the same again are none.
+        try w.setNote("\x00\xffa");
+        try expect.equal(@as(u64, 4), try w.commit(io));
+        try w.setNote("\x00\xffa");
+        try expect.equal(@as(u64, 4), try w.commit(io));
+        // Not committed yet, so no merge takes them along.
+        try w.setNote("late");
+        try testing.expect(try w.mergeStep(io) != null);
+        const own = try w.reader();
+        defer own.deinit();
+        try testing.expectEqualStrings("late", own.note());
+    }
+    const r = try Index.openReader(testing.allocator, io, tmp.dir, .{});
+    defer r.deinit();
+    try expect.equal(@as(u64, 5), r.generation());
+    try testing.expectEqualStrings("\x00\xffa", r.note());
+    const w = try Index.openWriter(testing.allocator, io, tmp.dir, options);
+    defer w.deinit(io);
+    try w.setNote("");
+    _ = try w.commit(io);
+    const after = try r.reopen(io);
+    defer after.deinit();
+    try testing.expectEqualStrings("", after.note());
+}
+
 test "a query built in code finds what its text finds" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();

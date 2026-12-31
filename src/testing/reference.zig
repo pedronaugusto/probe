@@ -225,6 +225,16 @@ pub const Snapshot = struct {
                 const v = d.values[r.field].numeric;
                 return if (v >= r.min and v <= r.max) 1 else null;
             },
+            .between => |t| {
+                const k = d.values[t.field].keyword;
+                if (t.min) |min| if (std.mem.lessThan(u8, k, min)) return null;
+                if (t.max) |max| if (std.mem.lessThan(u8, max, k)) return null;
+                return 1;
+            },
+            .one_of => |t| {
+                for (t.terms) |bytes| if (std.mem.eql(u8, d.values[t.field].keyword, bytes)) return 1;
+                return null;
+            },
             // Every field here has one value.
             .has, .all => return 1,
             .none => return null,

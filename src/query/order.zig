@@ -18,6 +18,7 @@ const std = @import("std");
 const aegis = @import("aegis");
 const Schema = @import("../Schema.zig");
 const Reader = @import("../Reader.zig");
+const best_of = @import("best.zig");
 const segment = @import("../segment.zig");
 
 const Allocator = std.mem.Allocator;
@@ -108,7 +109,6 @@ pub const Sorter = struct {
     keys: []const Key,
     /// Whether a key is a text.
     texts: bool,
-    top: usize,
     /// The hit that ended the page before, with its keys as the segment
     /// entered holds them, and by key its text.
     after: ?Row = null,
@@ -117,8 +117,8 @@ pub const Sorter = struct {
     columns: []Column,
     candidate: []Value,
     /// The best of the segment entered, or of every one where no key is a
-    /// text: a heap, the worst on top.
-    heap: std.ArrayList(Row) = .empty,
+    /// text.
+    held: best_of.Of(Row, Row.before),
     /// The best of the segments left, in order.
     best: []Row = &.{},
     /// Room for keys that a hit no longer held left.
@@ -126,7 +126,7 @@ pub const Sorter = struct {
 
     /// For the `top` best hits of `snapshot` by `keys`, those after `after`,
     /// a document of the snapshot.
-    pub fn init(a: Allocator, snapshot: *const Reader, keys: []const Key, top: usize, after: ?Hit) Error!Sorter {
+    pub fn init(a: Allocator, snapshot: *const Reader, keys: []const Key, top: u32, after: ?Hit) Error!Sorter {
         aegis.assert.invariant(top > 0, "a search asks for a hit at least");
         var s: Sorter = .{
             .a = a,
@@ -135,7 +135,7 @@ pub const Sorter = struct {
             .texts = for (keys) |k| {
                 if (isText(snapshot, k)) break true;
             } else false,
-            .top = top,
+            .held = .{ .gpa = a, .top = top },
             .columns = try a.alloc(Column, keys.len),
             .candidate = try a.alloc(Value, keys.len),
         };
@@ -211,49 +211,25 @@ pub const Sorter = struct {
         try s.valuesOf(hit, s.candidate);
         const row: Row = .{ .hit = hit, .values = s.candidate };
         if (s.after) |after| if (!Row.before({}, after, row)) return;
-        const items = s.heap.items;
-        if (items.len == s.top) {
-            if (!Row.before({}, row, items[0])) return;
+        if (!s.held.takes(row)) return;
+        const items = s.held.heap.items;
+        if (items.len == s.held.top) {
             items[0].hit = hit;
             @memcpy(items[0].values, s.candidate);
-            s.down();
-            return;
+            return s.held.down();
         }
         const values = s.spare.pop() orelse try s.a.alloc(Value, s.keys.len);
         @memcpy(values, s.candidate);
-        try s.heap.append(s.a, .{ .hit = hit, .values = values });
-        var i = s.heap.items.len - 1;
-        while (i > 0) {
-            const parent = (i - 1) / 2;
-            if (!Row.before({}, s.heap.items[parent], s.heap.items[i])) break;
-            std.mem.swap(Row, &s.heap.items[parent], &s.heap.items[i]);
-            i = parent;
-        }
-    }
-
-    /// Moves the hit on top down to its place: a parent ranks after its
-    /// children.
-    fn down(s: *Sorter) void {
-        const items = s.heap.items;
-        var i: usize = 0;
-        while (true) {
-            var worst = i;
-            for ([_]usize{ 2 * i + 1, 2 * i + 2 }) |child| {
-                if (child < items.len and Row.before({}, items[worst], items[child])) worst = child;
-            }
-            if (worst == i) return;
-            std.mem.swap(Row, &items[i], &items[worst]);
-            i = worst;
-        }
+        try s.held.add(.{ .hit = hit, .values = values });
     }
 
     /// Ends the segment entered.
     pub fn leave(s: *Sorter) Error!void {
-        if (!s.texts or s.heap.items.len == 0) return;
-        std.mem.sortUnstable(Row, s.heap.items, {}, Row.before);
+        if (!s.texts or s.held.heap.items.len == 0) return;
+        const rows = s.held.finish();
         var one: Side = try .init(s, s.best);
-        var two: Side = try .init(s, s.heap.items);
-        const out = try s.a.alloc(Row, @min(s.top, s.best.len + s.heap.items.len));
+        var two: Side = try .init(s, rows);
+        const out = try s.a.alloc(Row, @min(s.held.top, s.best.len + rows.len));
         for (out) |*o| {
             const side = if (one.ended() or (!two.ended() and two.before(&one))) &two else &one;
             o.* = side.rows[side.at];
@@ -263,14 +239,13 @@ pub const Sorter = struct {
         // What was not taken leaves its keys to the hits after it.
         for ([_]*const Side{ &one, &two }) |side| for (side.rows[side.at..]) |row| try s.spare.append(s.a, row.values);
         s.best = out;
-        s.heap.clearRetainingCapacity();
+        s.held.heap.clearRetainingCapacity();
     }
 
     /// The best hits, in order, which the caller frees with `gpa`; the
     /// sorter is then spent.
     pub fn finish(s: *Sorter, gpa: Allocator) Allocator.Error![]Hit {
-        if (!s.texts) std.mem.sortUnstable(Row, s.heap.items, {}, Row.before);
-        const rows = if (s.texts) s.best else s.heap.items;
+        const rows = if (s.texts) s.best else s.held.finish();
         const out = try gpa.alloc(Hit, rows.len);
         for (rows, out) |row, *o| o.* = row.hit;
         return out;

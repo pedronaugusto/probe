@@ -76,6 +76,9 @@ pub const QueryParseError = query.parse.Error;
 /// the fuzzy terms take more than `Limits.fuzzy_steps` through them. `StaleHit`: the
 /// cursor in `SearchOptions.after` is of another snapshot.
 pub const SearchError = error{ TooManyTerms, StaleHit, Canceled, ReadFailed, Corrupt, OutOfMemory };
+/// What `Reader.terms` can fail with. `Invalid`: the prefix is no one word of
+/// the field.
+pub const TermsError = error{ Invalid, Canceled, ReadFailed, Corrupt, OutOfMemory };
 /// What reading a hit's stored fields can fail with. `StaleHit`: the hit is of
 /// another snapshot than the one asked.
 pub const StoredError = error{ StaleHit, Canceled, ReadFailed, Corrupt, OutOfMemory };
@@ -226,6 +229,18 @@ pub fn Index(comptime Doc: type) type {
             /// added, for the next refresh or commit.
             pub fn refresh(w: *Writer, io: Io) FlushError!void {
                 try w.inner.refresh(io);
+            }
+
+            /// Keeps a copy of `bytes` in the index with what it holds:
+            /// every commit from the next on has them, `Reader.note` gives
+            /// them back, and a merge leaves them as they are. What a
+            /// program says of a commit goes here, such as how far it had
+            /// read what it indexes, so that it goes on from there after a
+            /// crash. Empty for none; `NoteTooLong` past
+            /// `Limits.note_bytes`.
+            pub fn setNote(w: *Writer, bytes: []const u8) error{ NoteTooLong, OutOfMemory }!void {
+                if (bytes.len > w.limits.note_bytes) return error.NoteTooLong;
+                try w.inner.setNote(bytes);
             }
 
             /// Makes what was added durable: the files synced, then the
@@ -435,6 +450,53 @@ pub fn Index(comptime Doc: type) type {
             }
         };
 
+        /// What `Reader.explain` gives.
+        pub const Explained = struct {
+            /// The query, whose parts are its clauses. `{f}` prints it.
+            whole: query.explain.Explanation,
+            /// Private: what holds it.
+            arena: std.heap.ArenaAllocator,
+
+            pub fn deinit(e: *Explained) void {
+                e.arena.deinit();
+                e.* = undefined;
+            }
+        };
+
+        /// Which terms `Reader.terms` gives.
+        pub const TermOptions = struct {
+            /// What they start with: of a text field one word, folded as the
+            /// field folds its terms, `error.Invalid` where it is several.
+            prefix: []const u8 = "",
+            /// The most terms to give.
+            top: aegis.int.Ranged(u32, 1, 10_000) = .literal(10),
+            order: Order = .term,
+
+            pub const Order = union(enum) {
+                /// The order of their bytes.
+                term,
+                /// The same, from the first past this one: the next page.
+                after: []const u8,
+                /// Those of the most documents first, and of as many the
+                /// lesser first. Every term with the prefix is counted.
+                documents,
+            };
+        };
+
+        /// What `Reader.terms` gives.
+        pub const Terms = struct {
+            items: []const Counted,
+            /// Private: what holds the terms.
+            arena: std.heap.ArenaAllocator,
+
+            pub const Counted = query.dictionary.Counted;
+
+            pub fn deinit(t: *Terms) void {
+                t.arena.deinit();
+                t.* = undefined;
+            }
+        };
+
         pub const Hits = struct {
             gpa: Allocator,
             hits: []const Hit,
@@ -468,6 +530,12 @@ pub fn Index(comptime Doc: type) type {
             /// The commit the snapshot is of.
             pub fn generation(r: *const Reader) u64 {
                 return r.inner.generation;
+            }
+
+            /// What `Writer.setNote` kept in the commit, valid until
+            /// `deinit`; empty for none.
+            pub fn note(r: *const Reader) []const u8 {
+                return r.inner.note;
             }
 
             /// The best hits of `q`, as `options.sort` orders them. They
@@ -556,6 +624,21 @@ pub fn Index(comptime Doc: type) type {
                 return query.exec.count(r.gpa, io, &r.inner, &q.tree.root, r.limits);
             }
 
+            /// What `q` makes of `hit`, a hit of this snapshot, or a document
+            /// from `find`: whether each clause matches it and what it
+            /// scores it, the whole's being the score `search` gives. Each
+            /// clause is run on its own, so this is for a person or a test
+            /// to look at one document, not for every hit of a page.
+            pub fn explain(r: *const Reader, io: Io, q: *const Query, hit: Hit) SearchError!Explained {
+                try r.check(hit.segment);
+                const doc = hit.doc.raw();
+                if (doc >= r.inner.segments[hit.segment.index].docs()) return error.StaleHit;
+                var arena: std.heap.ArenaAllocator = .init(r.gpa);
+                errdefer arena.deinit();
+                const whole = try query.explain.explain(r.gpa, arena.allocator(), io, &r.inner, &q.tree.root, r.limits, hit.segment.index, doc);
+                return .{ .whole = whole, .arena = arena };
+            }
+
             /// Counts the documents that `q` matches by their values in the
             /// fields `asked` names: what a page lists beside its hits, such
             /// as how many are of each level. Every count is exact. One walk
@@ -595,6 +678,31 @@ pub fn Index(comptime Doc: type) type {
                     @field(by, name) = .{ .documents = f.documents, .distinct = f.distinct, .values = values, .ranges = f.ranges };
                 };
                 return .{ .matched = matched, .by = by, .arena = arena };
+            }
+
+            /// The terms of a text or keyword `field` as the index holds
+            /// them, each with how many live documents hold it: what
+            /// completes a word as it is typed, or lists a field's values.
+            /// They are the caller's, and outlive the reader.
+            pub fn terms(r: *const Reader, io: Io, comptime field: Field, options: TermOptions) TermsError!Terms {
+                comptime Query.Builder.hasTerms(field);
+                var arena: std.heap.ArenaAllocator = .init(r.gpa);
+                errdefer arena.deinit();
+                // An empty prefix is no word, and starts every term.
+                const prefix = if (options.prefix.len == 0) "" else held: {
+                    const node = query.parse.wordClause(&arena, fields, r.limits, placeOf(field), options.prefix, .prefix) catch |err| switch (err) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        else => return error.Invalid,
+                    };
+                    break :held (node orelse return .{ .items = &.{}, .arena = arena }).prefix.bytes;
+                };
+                const items = try query.dictionary.terms(r.gpa, arena.allocator(), io, &r.inner, placeOf(field), .{
+                    .prefix = prefix,
+                    .after = if (options.order == .after) options.order.after else null,
+                    .top = options.top.raw(),
+                    .order = if (options.order == .documents) .documents else .term,
+                });
+                return .{ .items = items, .arena = arena };
             }
 
             /// The stored fields of `hit`, a hit of this snapshot, their
@@ -845,6 +953,44 @@ pub fn Index(comptime Doc: type) type {
                     return .{ .node = .{ .range = .{ .field = placeOf(field), .min = bounds.min, .max = bounds.max } } };
                 }
 
+                /// The documents whose keyword `field`, or any of its values,
+                /// lies from `min` to `max` in the order of their bytes, both
+                /// included; null for no bound. A time written the same way
+                /// each time, `2026-12-31T08:00`, is ordered so. Of a field
+                /// declared with `.column` any number of values may lie
+                /// between; of another at most `Limits.expansions` of a
+                /// segment's.
+                pub fn between(b: *Builder, comptime field: Field, min: ?[]const u8, max: ?[]const u8) Allocator.Error!Clause {
+                    comptime isKeyword(field);
+                    const a = b.arena.allocator();
+                    return .{ .node = .{ .between = .{
+                        .field = placeOf(field),
+                        .min = if (min) |text| try a.dupe(u8, text) else null,
+                        .max = if (max) |text| try a.dupe(u8, text) else null,
+                    } } };
+                }
+
+                /// The documents whose keyword `field`, or any of its values,
+                /// is one of `texts`: one clause, however many they are.
+                pub fn oneOf(b: *Builder, comptime field: Field, texts: []const []const u8) Allocator.Error!Clause {
+                    comptime isKeyword(field);
+                    const a = b.arena.allocator();
+                    const terms = try a.alloc([]const u8, texts.len);
+                    for (terms, texts) |*t, text| t.* = try a.dupe(u8, text);
+                    return .{ .node = .{ .one_of = .{ .field = placeOf(field), .terms = terms } } };
+                }
+
+                /// The documents of `r` most like `text` in a text `field`:
+                /// any of the words that say most about it, those it repeats
+                /// and few documents hold. The text is a stored one, or one
+                /// that is in no index. A document it came from is found too,
+                /// as a rule first. `BadToken` is of the caller's own
+                /// analysis.
+                pub fn like(b: *Builder, r: *const Reader, io: Io, comptime field: Field, text: []const u8, options: query.like.Options) query.like.Error!Clause {
+                    if (comptime fields[placeOf(field)].kind != .text) @compileError("probe: `" ++ @tagName(field) ++ "` is no text field, and has no words to be alike in");
+                    return .{ .node = try query.like.like(r.gpa, b.arena.allocator(), io, &r.inner, placeOf(field), text, options) };
+                }
+
                 /// The documents that have a value in `field`: every one
                 /// where its type is neither a `?` nor a slice of several.
                 /// An empty text is a value.
@@ -950,6 +1096,10 @@ pub fn Index(comptime Doc: type) type {
 
                 fn clauseOf(_: *Builder, n: ?Node) Clause {
                     return .{ .node = n orelse .none };
+                }
+
+                fn isKeyword(comptime field: Field) void {
+                    if (fields[placeOf(field)].kind != .keyword) @compileError("probe: `" ++ @tagName(field) ++ "` is no keyword field, and has no values to name whole");
                 }
 
                 fn hasTerms(comptime field: Field) void {

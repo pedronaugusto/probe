@@ -45,6 +45,7 @@ const body = 0;
 const title = 1;
 const tag = 2;
 const n_field = 3;
+const serial_field = 4;
 
 const words = [_][]const u8{ "alpha", "beta", "gamma", "delta", "parseSpan", "x", "HTTPServer", "e2e", "omega" };
 /// Terms a query asks for: words as folded, identifier parts, and one no
@@ -131,6 +132,16 @@ fn misspelt(word: []u8, s: *shakedown.Source) []const u8 {
     return word;
 }
 
+/// A keyword that `field` may hold, or one between two that it does.
+fn keywordOf(arena: std.mem.Allocator, s: *shakedown.Source, field: u32) ![]const u8 {
+    if (field == serial_field) return arena.print("{d}", .{gen.intRange(s, u32, 0, 400)});
+    return switch (gen.intRange(s, u8, 0, 5)) {
+        4 => "",
+        5 => "abb",
+        else => |i| tags[i],
+    };
+}
+
 fn queryOf(arena: std.mem.Allocator, s: *shakedown.Source, depth: u8) !Node {
     const leaf = depth == 0 or gen.intRange(s, u8, 0, 2) != 0;
     if (leaf) return switch (gen.intRange(s, u8, 0, 9)) {
@@ -151,7 +162,7 @@ fn queryOf(arena: std.mem.Allocator, s: *shakedown.Source, depth: u8) !Node {
             if (prefix) ts[len - 1] = ts[len - 1][0 .. gen.intRange(s, usize, 0, 2) % (ts[len - 1].len + 1)];
             break :p .{ .phrase = .{ .field = body, .terms = ts, .positions = ps, .slop = gen.intRange(s, u32, 0, 3), .prefix = prefix } };
         },
-        6 => switch (gen.intRange(s, u8, 0, 5)) {
+        6 => switch (gen.intRange(s, u8, 0, 7)) {
             4 => .{ .fuzzy = .{ .field = body, .bytes = misspelt(try arena.dupe(u8, termOf(s)), s), .edits = gen.intRange(s, u2, 0, 2) } },
             5 => .{ .fuzzy = .{ .field = tag, .bytes = tags[gen.intRange(s, usize, 0, tags.len - 1)], .edits = gen.intRange(s, u2, 0, 2) } },
             0 => p: {
@@ -161,7 +172,22 @@ fn queryOf(arena: std.mem.Allocator, s: *shakedown.Source, depth: u8) !Node {
             1 => .{ .prefix = .{ .field = tag, .bytes = "ab"[0..gen.intRange(s, usize, 0, 2)] } },
             // A regex term: the walk prunes by the automaton, the reference searches every term.
             2 => .{ .regex = .{ .field = body, .pattern = body_patterns[gen.intRange(s, usize, 0, body_patterns.len - 1)], .fold = true } },
-            else => .{ .regex = .{ .field = tag, .pattern = tag_patterns[gen.intRange(s, usize, 0, tag_patterns.len - 1)], .fold = false } },
+            3 => .{ .regex = .{ .field = tag, .pattern = tag_patterns[gen.intRange(s, usize, 0, tag_patterns.len - 1)], .fold = false } },
+            // Over a column, or, of the serials, over the terms alone.
+            6 => p: {
+                const field: u32 = if (gen.boolean(s)) tag else serial_field;
+                break :p .{ .between = .{
+                    .field = field,
+                    .min = if (gen.intRange(s, u8, 0, 3) == 0) null else try keywordOf(arena, s, field),
+                    .max = if (gen.intRange(s, u8, 0, 3) == 0) null else try keywordOf(arena, s, field),
+                } };
+            },
+            else => p: {
+                const field: u32 = if (gen.boolean(s)) tag else serial_field;
+                const ts = try arena.alloc([]const u8, gen.intRange(s, usize, 0, 5));
+                for (ts) |*t| t.* = try keywordOf(arena, s, field);
+                break :p .{ .one_of = .{ .field = field, .terms = ts } };
+            },
         },
         7 => r: {
             const a = gen.intRange(s, u64, 0, 1000);
@@ -345,6 +371,26 @@ fn expectSorted(s: *shakedown.Source, r: *const Reader, ref: reference.Snapshot,
     try expect.equalSlices(exec.Hit, want[at + 1 ..][0..@min(want.len - at - 1, top)], page);
 }
 
+/// Each clause explained as the reference has it: whether it matches the
+/// document, and what it scores it, to the bit.
+fn expectExplained(ref: reference.Snapshot, node: *const Node, doc: reference.Doc, excludes: bool, got: query.explain.Explanation) !void {
+    const want = try ref.score(testing.allocator, node, doc);
+    try expect.equal(want != null, got.matches);
+    try expect.equal(@as(u32, @bitCast(if (excludes) 0 else want orelse 0)), @as(u32, @bitCast(got.score)));
+    try testing.expectEqualStrings(@tagName(node.*), @tagName(got.clause));
+    const children: []const Node = switch (node.*) {
+        .@"and", .@"or" => |children| children,
+        .at_least => |x| x.clauses,
+        .best => |x| x.clauses,
+        .not => |child| child[0..1],
+        .boost => |x| x.node[0..1],
+        .adjust => |x| x.node[0..1],
+        else => &.{},
+    };
+    try expect.equal(children.len, got.parts.len);
+    for (children, got.parts) |*c, p| try expectExplained(ref, c, doc, node.* == .@"and" and c.* == .not, p);
+}
+
 /// Queries of every shape over `r`, each equal to the reference's: its
 /// best hits, top 1000 among them, a page after one of them, its count.
 fn expectQueries(arena: std.mem.Allocator, s: *shakedown.Source, r: *const Reader, ref: reference.Snapshot) !void {
@@ -358,6 +404,11 @@ fn expectQueries(arena: std.mem.Allocator, s: *shakedown.Source, r: *const Reade
         try expectPage(r, ref, &root, top, wand, gen.intRange(s, u32, 0, 20));
         try expectSorted(s, r, ref, &root, gen.intRange(s, u32, 1, 50));
         try expect.equal(try ref.count(gpa, &root), try exec.count(gpa, io, r, &root, .{}));
+        const segments = r.segments.len;
+        if (segments == 0) continue;
+        const place = gen.intRange(s, u32, 0, @intCast(segments - 1));
+        const doc = gen.intRange(s, u32, 0, r.segments[place].docs() - 1);
+        try expectExplained(ref, &root, ref.find(place, doc), false, try query.explain.explain(gpa, arena, io, r, &root, .{}, place, doc));
     }
 }
 
@@ -623,6 +674,10 @@ test "a query outside its schema or limits is refused" {
     try expect.failure(error.Invalid, Tree.check(&.{ .fuzzy = .{ .field = body, .bytes = "a", .edits = 3 } }, &schema, limits));
     try expect.failure(error.Invalid, Tree.check(&.{ .fuzzy = .{ .field = n_field, .bytes = "a", .edits = 1 } }, &schema, limits));
     try expect.failure(error.Invalid, Tree.check(&.{ .range = .{ .field = tag, .min = 0, .max = 1 } }, &schema, limits));
+    for ([_]u32{ body, n_field, schema.len }) |field| {
+        try expect.failure(error.Invalid, Tree.check(&.{ .between = .{ .field = field, .min = null, .max = null } }, &schema, limits));
+        try expect.failure(error.Invalid, Tree.check(&.{ .one_of = .{ .field = field, .terms = &.{} } }, &schema, limits));
+    }
     try expect.failure(error.Invalid, Tree.check(&.{ .boost = .{ .node = &ok, .by = std.math.nan(f32) } }, &schema, limits));
     try expect.failure(error.Invalid, Tree.check(&.{ .at_least = .{ .clauses = &.{ok}, .n = 0 } }, &schema, limits));
     for ([_]f32{ -0.1, 1.1, std.math.nan(f32) }) |tie| {

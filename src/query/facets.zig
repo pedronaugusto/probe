@@ -17,6 +17,7 @@ const std = @import("std");
 const aegis = @import("aegis");
 const Tree = @import("Tree.zig");
 const exec = @import("exec.zig");
+const best = @import("best.zig");
 const Schema = @import("../Schema.zig");
 const Limits = @import("../Limits.zig");
 const Reader = @import("../Reader.zig");
@@ -181,23 +182,23 @@ const Counter = struct {
     }
 
     fn nameNumbers(c: *Counter, a: Allocator, arena: Allocator) exec.Error!void {
-        var best: Best = .{ .a = a, .top = c.ask.top };
+        var most: Best = .{ .gpa = a, .top = c.ask.top };
         var it = c.numbers.iterator();
-        while (it.next()) |e| try best.add(.{ .value = .{ .number = e.key_ptr.* }, .documents = e.value_ptr.documents });
+        while (it.next()) |e| try most.add(.{ .value = .{ .number = e.key_ptr.* }, .documents = e.value_ptr.documents });
         c.found.distinct = c.numbers.count();
-        c.found.values = try arena.dupe(Valued, best.finish());
+        c.found.values = try arena.dupe(Valued, most.finish());
     }
 
     fn nameTerms(c: *Counter, a: Allocator, arena: Allocator, io: Io, snapshot: *const Reader) exec.Error!void {
-        var best: Best = .{ .a = a, .top = c.ask.top };
+        var most: Best = .{ .gpa = a, .top = c.ask.top };
         if (c.terms.items.len == 1) {
             // Places rise with the terms, so they order as the terms do.
             for (c.terms.items[0].counts, 0..) |t, place| {
                 if (t.documents == 0) continue;
                 c.found.distinct += 1;
-                try best.add(.{ .value = .{ .number = place }, .documents = t.documents });
+                try most.add(.{ .value = .{ .number = place }, .documents = t.documents });
             }
-            const values = try arena.dupe(Valued, best.finish());
+            const values = try arena.dupe(Valued, most.finish());
             const buffer = try a.alloc(u8, snapshot.options.term_bytes);
             for (values) |*v| {
                 v.value = .{ .text = try arena.dupe(u8, try termOf(snapshot, c.ask.field, c.terms.items[0].place, v.value.number, buffer)) };
@@ -226,7 +227,7 @@ const Counter = struct {
             c.found.distinct += 1;
             const valued: Valued = .{ .value = .{ .text = text }, .documents = sum };
             // The text is a list's, until that one moves on.
-            if (best.takes(valued)) try best.add(.{ .value = .{ .text = try a.dupe(u8, text) }, .documents = sum });
+            if (most.takes(valued)) try most.add(.{ .value = .{ .text = try a.dupe(u8, text) }, .documents = sum });
             for (lists) |*l| if (l.text != null and l.taken) {
                 l.at += 1;
                 try l.next(snapshot, c.ask.field);
@@ -234,7 +235,7 @@ const Counter = struct {
             steps += 1;
             if (steps % 4096 == 0) try io.checkCancel();
         }
-        const values = try arena.dupe(Valued, best.finish());
+        const values = try arena.dupe(Valued, most.finish());
         for (values) |*v| v.value = .{ .text = try arena.dupe(u8, v.value.text) };
         c.found.values = values;
     }
@@ -263,44 +264,5 @@ fn termOf(snapshot: *const Reader, field: u32, place: u32, ordinal: u64, buffer:
     return f.keys.keyOf(ordinal, buffer);
 }
 
-/// The values of the most documents: a heap, the least of them on top.
-const Best = struct {
-    a: Allocator,
-    top: u32,
-    heap: std.ArrayList(Valued) = .empty,
-
-    fn takes(b: *const Best, v: Valued) bool {
-        return b.heap.items.len < b.top or Valued.before({}, v, b.heap.items[0]);
-    }
-
-    fn add(b: *Best, v: Valued) Allocator.Error!void {
-        if (!b.takes(v)) return;
-        const items = b.heap.items;
-        if (items.len == b.top) {
-            items[0] = v;
-            var i: usize = 0;
-            while (true) {
-                var last = i;
-                for ([_]usize{ 2 * i + 1, 2 * i + 2 }) |child| {
-                    if (child < items.len and Valued.before({}, items[last], items[child])) last = child;
-                }
-                if (last == i) return;
-                std.mem.swap(Valued, &items[i], &items[last]);
-                i = last;
-            }
-        }
-        try b.heap.append(b.a, v);
-        var i = b.heap.items.len - 1;
-        while (i > 0) {
-            const parent = (i - 1) / 2;
-            if (!Valued.before({}, b.heap.items[parent], b.heap.items[i])) break;
-            std.mem.swap(Valued, &b.heap.items[parent], &b.heap.items[i]);
-            i = parent;
-        }
-    }
-
-    fn finish(b: *Best) []Valued {
-        std.mem.sortUnstable(Valued, b.heap.items, {}, Valued.before);
-        return b.heap.items;
-    }
-};
+/// The values of the most documents.
+const Best = best.Of(Valued, Valued.before);
