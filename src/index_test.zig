@@ -341,7 +341,7 @@ test "hits sort by a numeric field and page by cursor, the pages the whole list"
     defer w.deinit(io);
     const r = try w.reader();
     defer r.deinit();
-    var q = try parsed("*");
+    var q = try parsed("*:*");
     defer q.deinit();
     const sort: []const Index.Sort = &.{.{ .field = .{ .by = .at, .order = .descending } }};
     var whole = try r.search(io, &q, .{ .top = .literal(10), .sort = sort });
@@ -924,7 +924,7 @@ test "deleting by a query takes what it matches, what was not refreshed too, and
     try expect.equal(@as(u64, 2), try w.deleteMatching(io, &full));
     try expect.equal(@as(u64, 0), try w.deleteMatching(io, &full));
     _ = try w.commit(io);
-    var every = try parsed("*");
+    var every = try parsed("*:*");
     defer every.deinit();
     {
         const r = try Index.openReader(testing.allocator, io, tmp.dir, .{});
@@ -950,7 +950,7 @@ test "a delete by a query past its limits, or out of memory, deletes nothing" {
     }
     var some = try parsed("message:(s* OR p*)");
     defer some.deinit();
-    var every = try parsed("*");
+    var every = try parsed("*:*");
     defer every.deinit();
     {
         const w = try Index.openWriter(testing.allocator, io, tmp.dir, .{ .durability = .none, .limits = .{ .expansions = 1 } });
@@ -1225,7 +1225,7 @@ test "several tasks each fill a part, which the writer takes, and several search
     const r = try Index.openReader(testing.allocator, io, tmp.dir, .{});
     defer r.deinit();
     // 4 and 5 were replaced, and 1 deleted.
-    var q = try parsed("*");
+    var q = try parsed("*:*");
     defer q.deinit();
     try expect.equal(@as(u64, 2 + 400 + 1), try r.count(io, &q));
     var errors = try parsed("level:ERR message:segment");
